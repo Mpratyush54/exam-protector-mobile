@@ -1,6 +1,6 @@
 import React from 'react';
 import {ScrollView, StyleSheet} from 'react-native';
-import {Archive, BatteryCharging, Camera, Eye, LogOut, MonitorSmartphone, RotateCcw, ScanLine, ShieldCheck, Smartphone, UserRound, Video} from 'lucide-react-native';
+import {Archive, Armchair, BatteryCharging, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
 import {LargeTitle, Row, Section} from '../components/ui';
 import {spacing, useTheme} from '../theme';
 
@@ -12,6 +12,14 @@ export default function HelpScreen() {
   const t = useTheme();
   return <ScrollView contentContainerStyle={s.content}>
     <LargeTitle title="Help" subtitle="How to set up your phone and what to expect during the exam."/>
+    <Section title="Before your exam">
+      <Row multiline icon={RotateCw} iconColor={t.icon.blue} title="Room scan" detail="Slowly turn the phone all the way around the room, including under your desk, so the room can be seen."/>
+      <Row multiline icon={Armchair} iconColor={t.icon.orange} title="Desk and lap" detail="Show the whole desk surface, then your lap, for about 10 to 15 seconds."/>
+      <Row multiline icon={Ear} iconColor={t.icon.purple} title="Ear check" detail="Hold the phone at your side and turn your head left, then right, so both ears can be seen."/>
+      <Row multiline icon={SquareDashed} iconColor={t.icon.red} title="Phone placement" detail="Place the phone where it sees you, your keyboard and your laptop screen, then take one photo. It is checked automatically."/>
+      <Row multiline icon={Archive} iconColor={t.icon.grey} title="Checks are recorded" detail="Live video is on while you do each check. The room scan and the other checks are recorded and kept as evidence according to your institution's policy."/>
+      <Row multiline icon={RotateCcw} iconColor={t.icon.green} title="You may be asked to redo a check" detail="Invigilators see the results and may ask you to redo a check. You have up to three tries; after that your invigilator reviews it."/>
+    </Section>
     <Section title="Placing your phone">
       <Row multiline icon={MonitorSmartphone} iconColor={t.icon.blue} title="Behind you, to one side" detail="Put the phone about 45° behind you and to the side, so it can see you, your desk and your screen."/>
       <Row multiline icon={Smartphone} iconColor={t.icon.purple} title="Landscape and steady" detail="Turn the phone sideways and lean it on something stable so it does not slip during the exam."/>
@@ -22,7 +30,7 @@ export default function HelpScreen() {
       <Row multiline icon={Camera} iconColor={t.icon.blue} title="Snapshots if live video is off" detail="If your exam does not use live video, or it cannot connect, the phone takes camera images silently at random times, a few seconds apart, instead."/>
       <Row multiline icon={Eye} iconColor={t.icon.orange} title="Who sees them" detail="Video and images are sent to your exam server, where your invigilators can see them live."/>
       <Row multiline icon={Archive} iconColor={t.icon.purple} title="What is kept" detail="Live video is not recorded. Only short clips around moments flagged for review and the start-of-exam checks are stored. Snapshots, when used instead, are stored with your exam."/>
-      <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair and your invigilator starts the exam."/>
+      <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair. Before the exam, live video is on only while you do a pre-exam check; after that, sharing starts when your invigilator starts the exam."/>
     </Section>
     <Section title="If you leave the app">
       <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, locking the phone or turning off the screen stops live video and snapshots straight away."/>

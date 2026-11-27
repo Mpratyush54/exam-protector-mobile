@@ -63,6 +63,9 @@ test('consent and help disclose live video, both cameras, live viewing and what 
   const consent = /export const CONSENT = '([^']+)'/.exec(pair)[1];
   for (const phrase of [/live video from the back camera/, /front camera/, /random times/, /Invigilators can see them live/, /not recorded except short clips around flagged moments and the start-of-exam checks/, /snapshots are stored/]) assert.match(consent, phrase);
   for (const phrase of [/stream live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded\. Only short clips around moments flagged for review and the start-of-exam checks are stored\./]) assert.match(help, phrase);
+  // Pre-exam checks: consent and help say live video runs for checks and that they are recorded and may be redone.
+  assert.match(consent, /Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded\./);
+  for (const phrase of [/Before your exam/, /recorded and kept as evidence according to your institution's policy/, /may ask you to redo a check/, /live video is on only while you do a pre-exam check/]) assert.match(help, phrase);
   // The self-test is development-only and must be required behind __DEV__.
   const app = fs.readFileSync(require.resolve('../App.js'), 'utf8');
   assert.match(app, /const MediaSelfTest = __DEV__ \? require\('\.\/src\/screens\/MediaSelfTestScreen'\)\.default : null;/);
