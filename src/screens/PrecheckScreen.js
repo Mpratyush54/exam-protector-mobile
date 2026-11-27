@@ -88,18 +88,25 @@ function ProgressRing({progress, label, sublabel}) {
 
 /** Where the candidate, keyboard and laptop screen should appear (landscape frame). */
 function PlacementOutline() {
-  const line = '#FFFFFF';
+  // Each outline is drawn twice (dark, then white dashes) so it shows on light and dark scenes.
+  const shapes = [
+    ['circle', {cx: 50, cy: 34, r: 9}],
+    ['path', {d: 'M30 72 Q32 50 50 47 Q68 50 70 72'}],
+    ['rect', {x: 88, y: 18, width: 46, height: 30, rx: 2}],
+    ['path', {d: 'M84 66 L138 66 L132 54 L90 54 Z'}],
+  ];
+  const draw = (stroke, width, dash, key) => shapes.map(([kind, props], i) => {
+    const k = `${key}${i}`;
+    const common = {stroke, strokeWidth: width, strokeDasharray: dash, fill: 'none', ...props};
+    return kind === 'circle' ? <Circle key={k} {...common}/> : kind === 'rect' ? <Rect key={k} {...common}/> : <Path key={k} {...common}/>;
+  });
+  const label = (x, y, text) => <SvgText key={text} x={x} y={y} fill="#FFFFFF" stroke="#000000" strokeWidth={0.4} fontSize={6} fontWeight="bold" textAnchor="middle">{text}</SvgText>;
   return <Svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid meet" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    {/* Candidate: head and shoulders, left of centre, seen from behind and to the side */}
-    <Circle cx={50} cy={34} r={9} stroke={line} strokeWidth={1.2} strokeDasharray="3 2" fill="none"/>
-    <Path d="M30 72 Q32 50 50 47 Q68 50 70 72" stroke={line} strokeWidth={1.2} strokeDasharray="3 2" fill="none"/>
-    <SvgText x={50} y={80} fill={line} fontSize={6} textAnchor="middle">You</SvgText>
-    {/* Laptop screen beyond the candidate */}
-    <Rect x={88} y={18} width={46} height={30} rx={2} stroke={line} strokeWidth={1.2} strokeDasharray="3 2" fill="none"/>
-    <SvgText x={111} y={35} fill={line} fontSize={6} textAnchor="middle">Screen</SvgText>
-    {/* Keyboard in front of the screen */}
-    <Path d="M84 66 L138 66 L132 54 L90 54 Z" stroke={line} strokeWidth={1.2} strokeDasharray="3 2" fill="none"/>
-    <SvgText x={111} y={74} fill={line} fontSize={6} textAnchor="middle">Keyboard</SvgText>
+    {draw('#00000099', 2.6, undefined, 'shadow')}
+    {draw('#FFFFFF', 1.2, '3 2', 'line')}
+    {label(50, 80, 'You')}
+    {label(111, 35, 'Screen')}
+    {label(111, 74, 'Keyboard')}
   </Svg>;
 }
 
@@ -216,7 +223,7 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
       {state === 'submitted' && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>You can go back; the result also appears in the list.</Text>}
     </>;
   } else if (phase === 'running' || phase === 'sending') {
-    const label = stepName === 'placement' ? 'Take photo and check' : canFinish ? 'Done' : `Keep going (${remaining} s)`;
+    const label = stepName === 'placement' ? 'Take photo' : canFinish ? 'Done' : `Keep going (${remaining} s)`;
     action = <>
       <Button style={s.primary} label={label} disabled={stepName !== 'placement' && !canFinish} loading={phase === 'sending'} onPress={finish}
         accessibilityHint={stepName === 'placement' ? 'Takes a photo silently and sends it for checking' : 'Finishes this check and sends it for checking'}/>
@@ -230,7 +237,8 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
     </>;
   }
 
-  const panel = <ScrollView style={landscape ? s.panelLandscape : s.panel} contentContainerStyle={s.panelContent}>
+  // Instructions scroll (large fonts, landscape); the actions stay pinned and reachable.
+  const panel = <View style={landscape ? s.panelLandscape : s.panel}><ScrollView style={s.scroll} contentContainerStyle={s.panelContent}>
     <Text accessibilityLiveRegion="polite" style={[type.title, {color: t.text}]}>{guide.instruction}</Text>
     <Text style={[type.callout, {color: t.muted, marginTop: spacing.sm}]}>{step?.instructions || guide.detail}</Text>
     {!!notice && !showResult && <Notice tone="warn" role="alert">{message}</Notice>}
@@ -239,8 +247,7 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
       {!landscape && <Notice tone="info">Turn the phone sideways (landscape) before taking the photo.</Notice>}
     </View>}
     {!!error && <Notice tone="error" role="alert">{error}</Notice>}
-    <View style={{marginTop: spacing.lg}}>{action}</View>
-  </ScrollView>;
+  </ScrollView><View style={[s.actions, {borderTopColor: t.border}]}>{action}</View></View>;
 
   return <View style={[s.root, {backgroundColor: t.background, paddingTop: insets.top || 0, paddingBottom: insets.bottom || 0, paddingLeft: insets.left || 0, paddingRight: insets.right || 0}]}>
     <View style={s.header}>
@@ -271,10 +278,12 @@ const s = StyleSheet.create({
   body: {flex: 1},
   bodyLandscape: {flexDirection: 'row'},
   camera: {flex: 1, minHeight: 220, marginHorizontal: spacing.lg, borderRadius: radii.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth},
-  cameraLandscape: {flex: 1.5, marginLeft: spacing.lg, marginBottom: spacing.lg, borderRadius: radii.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth},
-  panel: {flexGrow: 0, maxHeight: '58%'},
-  panelLandscape: {flex: 1},
-  panelContent: {padding: spacing.xl, paddingBottom: spacing.xxl},
+  cameraLandscape: {flex: 1, marginLeft: spacing.lg, marginBottom: spacing.sm, borderRadius: radii.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth},
+  panel: {maxHeight: '60%'},
+  panelLandscape: {width: '42%', maxWidth: 520},
+  scroll: {flexGrow: 0, flexShrink: 1},
+  panelContent: {paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.md},
+  actions: {paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md, borderTopWidth: StyleSheet.hairlineWidth},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm},
   overlayCenter: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center'},
   overlayBottom: {...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', padding: spacing.lg, paddingBottom: 48},
