@@ -6,6 +6,7 @@ import StatusScreen from './src/screens/StatusScreen';
 import HelpScreen from './src/screens/HelpScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
 import CameraStream from './src/components/CameraView';
+import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
 import {parsePairingUri} from './src/services/pairingUri';
@@ -33,6 +34,10 @@ function pairingFailure(e) {
 }
 
 export default function App() {
+  return <SafeAreaProvider><PhoneProctor/></SafeAreaProvider>;
+}
+
+function PhoneProctor() {
   const [state, setState] = useState('idle');
   const [error, setError] = useState('');
   const [address, setAddress] = useState('');
@@ -46,6 +51,7 @@ export default function App() {
   const [manualRequest, setManualRequest] = useState(0);
   const [previewIndex, setPreviewIndex] = useState(0);
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const cameraRef = useRef(null);
   const credentialRef = useRef(null);
   const apiBaseRef = useRef('');
@@ -186,8 +192,11 @@ export default function App() {
   // The Status tab stays mounted and laid out underneath the other tabs so the
   // camera preview (and the capture it backs) keeps running on any tab.
   return <View style={[s.root, {backgroundColor: t.background}]}>
-    <StatusBar barStyle={t.scheme === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={t.background} translucent={false}/>
-    <View style={s.body}>
+    <StatusBar barStyle={t.scheme === 'dark' ? 'light-content' : 'dark-content'}/>
+    {/* Edge to edge: system bars are transparent and drawn over the app, so
+        content starts below the status bar and clear of side cutouts. */}
+    <View style={{height: insets.top}}/>
+    <View style={[s.body, {marginLeft: insets.left, marginRight: insets.right}]}>
       <View style={s.fill} {...(shown('status') ? {} : hidden)}>
         <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle} onGoToPair={() => setTab('pair')}/>
       </View>

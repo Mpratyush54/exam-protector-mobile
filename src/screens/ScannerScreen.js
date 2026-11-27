@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {BackHandler, Pressable, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {Camera} from 'react-native-camera-kit';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {X} from 'lucide-react-native';
 import {Button} from '../components/ui';
 import {radii, spacing, type, useTheme} from '../theme';
@@ -15,6 +16,7 @@ const REPEAT_MS = 2500;
 // back for the student to review. Nothing is captured or stored here.
 export default function ScannerScreen({onResult, onCancel, onManual}) {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const [message, setMessage] = useState('');
   const [cameraError, setCameraError] = useState(false);
   const last = useRef({text: '', at: 0});
@@ -40,11 +42,11 @@ export default function ScannerScreen({onResult, onCancel, onManual}) {
 
   const corner = {position: 'absolute', width: CORNER, height: CORNER, borderColor: t.onScrim};
   return <View style={[s.root, {backgroundColor: t.camera}]} accessibilityViewIsModal>
-    <StatusBar barStyle="light-content" backgroundColor={t.camera}/>
+    <StatusBar barStyle="light-content"/>
     {!cameraError && <Camera style={StyleSheet.absoluteFill} cameraType="back" flashMode="off" scanBarcode onReadCode={onReadCode} onError={() => setCameraError(true)}/>}
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-      <View style={[s.shade, {backgroundColor: t.scrim}, s.top]}>
-        <View style={s.topBar}>
+      <View style={[s.shade, {backgroundColor: t.scrim, paddingTop: insets.top}, s.top]}>
+        <View style={[s.topBar, {top: insets.top + spacing.md, left: insets.left + spacing.md}]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Cancel scanning" onPress={onCancel} hitSlop={8} style={({pressed}) => [s.close, {backgroundColor: t.scrim, opacity: pressed ? 0.8 : 1}]}>
             <X size={20} color={t.onScrim}/><Text style={[type.callout, {color: t.onScrim, fontWeight: '600'}]}>Cancel</Text>
           </Pressable>
@@ -62,7 +64,7 @@ export default function ScannerScreen({onResult, onCancel, onManual}) {
         </View>
         <View style={[s.shade, {backgroundColor: t.scrim}]}/>
       </View>
-      <View style={[s.shade, {backgroundColor: t.scrim}, s.bottom]}>
+      <View style={[s.shade, {backgroundColor: t.scrim, paddingBottom: insets.bottom + spacing.lg}, s.bottom]}>
         {(!!message || cameraError) && <View accessibilityRole="alert" accessibilityLiveRegion="assertive" style={[s.message, {backgroundColor: t.status.error.bg}]}>
           <Text style={[type.footnote, {color: t.status.error.fg}]}>{cameraError ? 'The camera could not start. Close other apps that use the camera, or enter the code manually.' : message}</Text>
         </View>}

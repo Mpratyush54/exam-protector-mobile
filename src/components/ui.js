@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 import {ChevronDown, ChevronRight} from 'lucide-react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {radii, spacing, touch, type, useTheme} from '../theme';
 
 // Grouped-list building blocks: large title, collapsible section, row with a
@@ -103,7 +104,10 @@ export function Divider() {
 
 export function TabBar({tabs, active, onChange}) {
   const t = useTheme();
-  return <View accessibilityRole="tablist" style={[s.tabBar, {backgroundColor: t.background, borderTopColor: t.border}]}>
+  // The app draws edge to edge: the tab bar extends under the navigation bar
+  // and pads its content clear of it (and of side cutouts in landscape).
+  const insets = useSafeAreaInsets();
+  return <View accessibilityRole="tablist" style={[s.tabBar, {backgroundColor: t.background, borderTopColor: t.border, paddingBottom: 8 + insets.bottom, paddingLeft: insets.left, paddingRight: insets.right}]}>
     {tabs.map(tab => {
       const selected = tab.key === active;
       const color = selected ? t.text : t.muted;
