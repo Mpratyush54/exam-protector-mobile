@@ -66,7 +66,8 @@ export class WSFrameService {
 
         let filePath;
         try {
-            // Capture silently (shutter sound patched out of native code)
+            // Silent capture: patches/react-native-camera-kit+13.0.0.patch removes the
+            // shutter sound and viewfinder flash from CKCamera.capture().
             const result = await this.cameraRef.current.capture({
                 quality: 0.3, // Low quality = smaller files = faster
             });

@@ -10,184 +10,6 @@ index be91f70..27666a8 100644
      compileSdkVersion 31
      defaultConfig {
          minSdkVersion 23
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/AndroidManifest.xml b/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/AndroidManifest.xml
-new file mode 100644
-index 0000000..9dbc69e
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/AndroidManifest.xml
-@@ -0,0 +1,11 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-+    package="com.rncamerakit" >
-+
-+    <uses-sdk android:minSdkVersion="23" />
-+
-+    <uses-permission android:name="android.permission.CAMERA" />
-+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-+
-+</manifest>
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/output-metadata.json b/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/output-metadata.json
-new file mode 100644
-index 0000000..47238f1
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/aapt_friendly_merged_manifests/debug/aapt/output-metadata.json
-@@ -0,0 +1,18 @@
-+{
-+  "version": 3,
-+  "artifactType": {
-+    "type": "AAPT_FRIENDLY_MERGED_MANIFESTS",
-+    "kind": "Directory"
-+  },
-+  "applicationId": "com.rncamerakit",
-+  "variantName": "debug",
-+  "elements": [
-+    {
-+      "type": "SINGLE",
-+      "filters": [],
-+      "attributes": [],
-+      "outputFile": "AndroidManifest.xml"
-+    }
-+  ],
-+  "elementType": "File"
-+}
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/aar_metadata/debug/aar-metadata.properties b/node_modules/react-native-camera-kit/android/build/intermediates/aar_metadata/debug/aar-metadata.properties
-new file mode 100644
-index 0000000..1211b1e
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/aar_metadata/debug/aar-metadata.properties
-@@ -0,0 +1,6 @@
-+aarFormatVersion=1.0
-+aarMetadataVersion=1.0
-+minCompileSdk=1
-+minCompileSdkExtension=0
-+minAndroidGradlePluginVersion=1.0.0
-+coreLibraryDesugaringEnabled=false
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/compile-file-map.properties b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/compile-file-map.properties
-new file mode 100644
-index 0000000..daf2d4b
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/compile-file-map.properties
-@@ -0,0 +1 @@
-+#Wed Nov 25 17:56:45 IST 2026
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merged.dir/values/values.xml b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merged.dir/values/values.xml
-new file mode 100644
-index 0000000..97c5556
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merged.dir/values/values.xml
-@@ -0,0 +1,5 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<resources>
-+    <color name="bg_dark">#BF000000</color>
-+    <dimen name="border_length">30dp</dimen>
-+</resources>
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merger.xml b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merger.xml
-new file mode 100644
-index 0000000..f14ce5c
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/incremental/debug/packageDebugResources/merger.xml
-@@ -0,0 +1,2 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<merger version="3"><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="main$Generated" generated="true" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\res"/></dataSet><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="main" generated-set="main$Generated" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\res"><file path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\res\values\colors.xml" qualifiers=""><color name="bg_dark">#BF000000</color></file><file path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\res\values\dimens.xml" qualifiers=""><dimen name="border_length">30dp</dimen></file></source></dataSet><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="debug$Generated" generated="true" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\debug\res"/></dataSet><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="debug" generated-set="debug$Generated" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\debug\res"/></dataSet><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="generated$Generated" generated="true" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\build\generated\res\resValues\debug"/></dataSet><dataSet aapt-namespace="http://schemas.android.com/apk/res-auto" config="generated" generated-set="generated$Generated" ignore_pattern="!.svn:!.git:!.ds_store:!*.scc:.*:&lt;dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"><source path="D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\build\generated\res\resValues\debug"/></dataSet><mergedItems/></merger>
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/manifest_merge_blame_file/debug/manifest-merger-blame-debug-report.txt b/node_modules/react-native-camera-kit/android/build/intermediates/manifest_merge_blame_file/debug/manifest-merger-blame-debug-report.txt
-new file mode 100644
-index 0000000..4bd1cee
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/manifest_merge_blame_file/debug/manifest-merger-blame-debug-report.txt
-@@ -0,0 +1,17 @@
-+1<?xml version="1.0" encoding="utf-8"?>
-+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-+3    package="com.rncamerakit" >
-+4
-+5    <uses-sdk android:minSdkVersion="23" />
-+6
-+7    <uses-permission android:name="android.permission.CAMERA" />
-+7-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:3:5-65
-+7-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:3:22-62
-+8    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-+8-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:4:5-79
-+8-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:4:22-77
-+9    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-+9-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:5:5-80
-+9-->D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:5:22-78
-+10
-+11</manifest>
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/merged_manifest/debug/AndroidManifest.xml b/node_modules/react-native-camera-kit/android/build/intermediates/merged_manifest/debug/AndroidManifest.xml
-new file mode 100644
-index 0000000..9dbc69e
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/merged_manifest/debug/AndroidManifest.xml
-@@ -0,0 +1,11 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-+    package="com.rncamerakit" >
-+
-+    <uses-sdk android:minSdkVersion="23" />
-+
-+    <uses-permission android:name="android.permission.CAMERA" />
-+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-+
-+</manifest>
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/navigation_json/debug/navigation.json b/node_modules/react-native-camera-kit/android/build/intermediates/navigation_json/debug/navigation.json
-new file mode 100644
-index 0000000..0637a08
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/navigation_json/debug/navigation.json
-@@ -0,0 +1 @@
-+[]
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/intermediates/packaged_res/debug/values/values.xml b/node_modules/react-native-camera-kit/android/build/intermediates/packaged_res/debug/values/values.xml
-new file mode 100644
-index 0000000..97c5556
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/intermediates/packaged_res/debug/values/values.xml
-@@ -0,0 +1,5 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<resources>
-+    <color name="bg_dark">#BF000000</color>
-+    <dimen name="border_length">30dp</dimen>
-+</resources>
-\ No newline at end of file
-diff --git a/node_modules/react-native-camera-kit/android/build/outputs/logs/manifest-merger-debug-report.txt b/node_modules/react-native-camera-kit/android/build/outputs/logs/manifest-merger-debug-report.txt
-new file mode 100644
-index 0000000..a7d81d5
---- /dev/null
-+++ b/node_modules/react-native-camera-kit/android/build/outputs/logs/manifest-merger-debug-report.txt
-@@ -0,0 +1,28 @@
-+-- Merging decision tree log ---
-+manifest
-+ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:1:1-7:12
-+INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:1:1-7:12
-+	package
-+		INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml
-+	xmlns:android
-+		ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:1:11-69
-+uses-permission#android.permission.CAMERA
-+ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:3:5-65
-+	android:name
-+		ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:3:22-62
-+uses-permission#android.permission.READ_EXTERNAL_STORAGE
-+ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:4:5-79
-+	android:name
-+		ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:4:22-77
-+uses-permission#android.permission.WRITE_EXTERNAL_STORAGE
-+ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:5:5-80
-+	android:name
-+		ADDED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml:5:22-78
-+uses-sdk
-+INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml reason: use-sdk injection requested
-+INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml
-+INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml
-+	android:targetSdkVersion
-+		INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml
-+	android:minSdkVersion
-+		INJECTED from D:\exam-protector-mobile\node_modules\react-native-camera-kit\android\src\main\AndroidManifest.xml
 diff --git a/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml b/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml
 index e99731b..02ec240 100644
 --- a/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml
@@ -199,3 +21,69 @@ index e99731b..02ec240 100644
  
      <uses-permission android:name="android.permission.CAMERA" />
      <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+diff --git a/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt b/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
+index 294df4f..25374a5 100644
+--- a/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
++++ b/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
+@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
+ import android.graphics.Color
+ import android.hardware.SensorManager
+ import android.media.AudioManager
+-import android.media.MediaActionSound
+ import android.net.Uri
+ import android.util.DisplayMetrics
+ import android.util.Log
+@@ -84,7 +83,7 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     private var cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+     private var cameraProvider: ProcessCameraProvider? = null
+     private var outputPath: String? = null
+-    private var shutterAnimationDuration: Int = 50
++    private var shutterAnimationDuration: Int = 0
+     private var effectLayer = View(context)
+ 
+     // Camera Props
+@@ -293,17 +292,7 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     }
+ 
+     private fun flashViewFinder() {
+-        if (shutterAnimationDuration == 0) return
+-
+-        effectLayer
+-                .animate()
+-                .alpha(1F)
+-                .setDuration(shutterAnimationDuration.toLong())
+-                .setListener(object : AnimatorListenerAdapter() {
+-                    override fun onAnimationEnd(animation: Animator) {
+-                        effectLayer.animate().alpha(0F).duration = shutterAnimationDuration.toLong()
+-                    }
+-                }).start()
++        // Phone Proctor: never flash the viewfinder on capture.
+     }
+ 
+     fun setShutterAnimationDuration(duration: Int) {
+@@ -311,6 +300,12 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     }
+ 
+     fun capture(options: Map<String, Any>, promise: Promise) {
++        // Phone Proctor: settle the promise instead of hanging forever when the
++        // camera use case is not bound yet (or was unbound).
++        if (imageCapture == null) {
++            promise.reject("E_CAMERA_UNAVAILABLE", "Camera is not ready")
++            return
++        }
+         // Create the output file option to store the captured image in MediaStore
+         val outputPath: String = when {
+             outputPath != null -> outputPath!!
+@@ -328,10 +323,8 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+ 
+         flashViewFinder()
+ 
+-        val audio = getActivity().getSystemService(Context.AUDIO_SERVICE) as AudioManager
+-        if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+-            MediaActionSound().play(MediaActionSound.SHUTTER_CLICK)
+-        }
++        // Phone Proctor: evidence snapshots are captured silently (no shutter
++        // click). Students are told this in the in-app consent text.
+ 
+         // Setup image capture listener which is triggered after photo has been taken
+         imageCapture?.takePicture(
