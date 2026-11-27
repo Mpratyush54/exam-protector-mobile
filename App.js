@@ -11,32 +11,6 @@ import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/serv
 import {parsePairingUri} from './src/services/pairingUri';
 import {spacing, type, useTheme} from './src/theme';
 
-// Local development mode only. The requires below sit behind __DEV__, which
-// Metro constant-folds to false in release builds, so WebRTC, the WebSocket
-// frame streamer and the sensor service never ship in the release bundle.
-let devModules = null;
-function dev() {
-  if (__DEV__) {
-    if (!devModules) {
-      devModules = {
-        socket: require('./src/services/socket'),
-        lockdownService: require('./src/services/LockdownService').lockdownService,
-        WebRTCService: require('./src/services/WebRTCService').default,
-        WSFrameService: require('./src/services/WSFrameService').default,
-      };
-    }
-    return devModules;
-  }
-  throw new Error('Local development mode is unavailable in this build.');
-}
-function stopDevModules() {
-  if (!devModules) return;
-  devModules.socket.disconnectSocket();
-  devModules.WSFrameService.stop();
-  devModules.WebRTCService.stop();
-  devModules.lockdownService.stopMonitoring();
-}
-
 const LEFT_APP = 'Sharing stopped because you left the app or turned off the screen. Ask your invigilator for a new pairing code to continue.';
 const INITIAL_SNAPSHOT = {state: 'waiting', captureAllowed: false, connection: 'connected'};
 const SCAN_PERMISSION = 'Camera access is needed to scan the QR code. Allow camera access for Phone Proctor in Android Settings, or enter the code manually.';
@@ -63,11 +37,6 @@ export default function App() {
   const [error, setError] = useState('');
   const [address, setAddress] = useState('');
   const [cameraType, setCameraType] = useState('front');
-  const [audio, setAudio] = useState(false);
-  const [audioState, setAudioState] = useState('off');
-  const [frameState, setFrameState] = useState('waiting');
-  const [sensors, setSensors] = useState({});
-  const [mode,setMode]=useState('remote');
   const [snapshot,setSnapshot]=useState(INITIAL_SNAPSHOT);
   const [exam, setExam] = useState('waiting');
   const [lastStoredAt, setLastStoredAt] = useState(null);
@@ -78,14 +47,12 @@ export default function App() {
   const [previewIndex, setPreviewIndex] = useState(0);
   const t = useTheme();
   const cameraRef = useRef(null);
-  const socketRef = useRef(null);
   const credentialRef = useRef(null);
   const apiBaseRef = useRef('');
   const pairingController=useRef(null);
   const permissionFlow = useRef(false);
   const generation = useRef(0);
   const mounted = useRef(true);
-  const foreground = useRef(AppState.currentState !== 'background');
   const currentState = useRef(state);
   currentState.current = state;
   const active = state === 'connected';
@@ -93,7 +60,6 @@ export default function App() {
 
   function stop(next = 'disconnected', reason = '') {
     generation.current++;
-    socketRef.current = null;
     const credential = credentialRef.current;
     credentialRef.current = null;
     pairingController.current?.abort();
@@ -101,8 +67,7 @@ export default function App() {
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
-    stopDevModules();
-    if (mounted.current) { setState(next); setError(reason); setAudioState('off'); setFrameState('waiting'); setSnapshot(INITIAL_SNAPSHOT); }
+    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); }
   }
   async function leaveIfBackgrounded() {
     // camera-kit requests the camera permission itself if it is missing when
@@ -115,7 +80,6 @@ export default function App() {
   useEffect(() => {
     mounted.current = true; // also after a Fast Refresh re-runs this effect
     const sub = AppState.addEventListener('change', next => {
-      foreground.current = next === 'active';
       // Permission dialogs move the activity to the background; they are part
       // of pairing, not the student leaving. Only a real background after
       // pairing ends sharing ('inactive' is transient).
@@ -126,97 +90,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!active) return undefined;
-    if(mode==='remote'){
-      if(!credentialRef.current)return undefined;
-      PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
-      return ()=>PhoneSession.stop();
-    }
-    const {WSFrameService} = dev();
-    const timer = setTimeout(() => {
-      if (cameraRef.current && socketRef.current) WSFrameService.start(socketRef.current, cameraRef.current.getCameraRef(), cameraType, status => {
-        if (!mounted.current) return;
-        if (status === 'cleanup-failed') stop('failed', 'Sharing stopped because a temporary camera image could not be removed. Close the app and contact your exam administrator.');
-        else setFrameState(status);
-      });
-      else setFrameState('unavailable');
-    }, 700);
-    return () => { clearTimeout(timer); WSFrameService.stop(); };
-  }, [active,mode]);
-  useEffect(() => { if (devModules) devModules.WSFrameService.setCameraType(cameraType); }, [cameraType]);
+    if (!active || !credentialRef.current) return undefined;
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
+    return ()=>PhoneSession.stop();
+  }, [active]);
 
   async function connect(value, options) {
-    if (options.mode==='local'&&!__DEV__) { setError('Local development mode is unavailable in this build.'); return; }
     stop('permissions');
     const attempt = generation.current;
-    const remote=options.mode==='remote';
     try {
-      const target = remote?normalizeApiBase(value,__DEV__):dev().socket.normalizeAddress(value,true);
+      const target = normalizeApiBase(value,__DEV__);
       if (Platform.OS === 'android') {
         const permissions = [PermissionsAndroid.PERMISSIONS.CAMERA];
-        if (!remote && options.audio) permissions.push(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
         permissionFlow.current = true;
         let granted;
         try { granted = await PermissionsAndroid.requestMultiple(permissions); } finally { permissionFlow.current = false; }
         if (attempt !== generation.current) return;
-        if (permissions.some(p => granted[p] !== PermissionsAndroid.RESULTS.GRANTED)) throw new Error(remote ? 'Camera permission was denied. Allow camera access for Phone Proctor in Android Settings, then try again.' : 'Camera or microphone permission was denied. Enable the selected permissions in Android Settings, then try again.');
+        if (permissions.some(p => granted[p] !== PermissionsAndroid.RESULTS.GRANTED)) throw new Error('Camera permission was denied. Allow camera access for Phone Proctor in Android Settings, then try again.');
       }
       if (attempt !== generation.current) return;
-      if(remote){
-        apiBaseRef.current=target;
-        setAddress(target);setMode('remote');setAudio(false);setAudioState('off');setSnapshot(INITIAL_SNAPSHOT);setExam('waiting');setLastStoredAt(null);setState('connecting');
-        pairingController.current=new AbortController();
-        const timeout=setTimeout(()=>pairingController.current?.abort(),15000);
-        let credential;
-        try{credential=await pairPhone(target,options.sessionId,options.pairingToken,pairingController.current.signal);}finally{clearTimeout(timeout);}
-        if(attempt!==generation.current){unpairPhone(target,credential);return;}
-        credentialRef.current=credential;
-        // The student left the app while the pairing request was in flight.
-        if(AppState.currentState==='background'){stop('disconnected',LEFT_APP);return;}
-        setState('connected');return;
-      }
-      const {socket: socketModule, lockdownService, WebRTCService} = dev();
-      setMode('local');
-      setAddress(target); setAudio(options.audio); setAudioState(options.audio ? 'connecting' : 'off'); setState('connecting');
-      const socket = socketModule.connectSocket(target, {allowInsecure: true});
-      socketRef.current = socket;
-      socket.on('connect', async () => {
-        if (attempt !== generation.current || !foreground.current) return;
-        setState('connected');
-        // One sensor subscription path; microphone has one owner (WebRTC).
-        lockdownService.startMonitoring({onStatus: status => { if(attempt===generation.current)setSensors(status); }});
-        if (options.audio) {
-          try { await WebRTCService.start(socket); }
-          catch (e) { if (attempt === generation.current) { setAudioState('unavailable'); setError('Audio could not start. Camera sharing continues; tell your exam administrator.'); } }
-        }
-      });
-      socket.on('error', e => { if (attempt === generation.current) stop('failed', e.message); });
-      socket.on('close', () => { if (attempt === generation.current) stop('disconnected', 'The laptop connection ended. Camera, audio and movement sharing have stopped.'); });
-      socket.on('data', raw => {
-        if (attempt !== generation.current) return;
-        try {
-          const message = JSON.parse(raw);
-          if (message.type === 'WEBRTC_ANSWER' && options.audio) WebRTCService.handleAnswer(message.data);
-          if (message.type === 'SET_CAMERA' && ['front','back'].includes(message.data?.camera)) {
-            Alert.alert('Camera change requested', 'Your laptop requested a different camera view. Allow this change?', [{text:'Keep current camera',style:'cancel'}, {text:'Change camera',onPress:()=>{if(attempt===generation.current)setCameraType(message.data.camera);}}]);
-          }
-        } catch (_) { /* Unknown messages never change monitoring policy. */ }
-      });
-    } catch (e) { if (attempt === generation.current) stop('failed', remote ? pairingFailure(e) : e.message || 'Connection could not start.'); }
+      apiBaseRef.current=target;
+      setAddress(target);setSnapshot(INITIAL_SNAPSHOT);setExam('waiting');setLastStoredAt(null);setState('connecting');
+      pairingController.current=new AbortController();
+      const timeout=setTimeout(()=>pairingController.current?.abort(),15000);
+      let credential;
+      try{credential=await pairPhone(target,options.sessionId,options.pairingToken,pairingController.current.signal);}finally{clearTimeout(timeout);}
+      if(attempt!==generation.current){unpairPhone(target,credential);return;}
+      credentialRef.current=credential;
+      // The student left the app while the pairing request was in flight.
+      if(AppState.currentState==='background'){stop('disconnected',LEFT_APP);return;}
+      setState('connected');
+    } catch (e) { if (attempt === generation.current) stop('failed', pairingFailure(e)); }
   }
-  useEffect(() => {
-    if (!active || !audio || !devModules) return undefined;
-    const timer = setInterval(()=>setAudioState(devModules?.WebRTCService.status || 'connecting'),1000);
-    return ()=>clearInterval(timer);
-  },[active,audio]);
-  const remote = mode === 'remote';
-  const connection = remote ? snapshot.connection || 'connected' : 'connected';
+  const connection = snapshot.connection || 'connected';
   const onCameraError = () => {
     if (!mounted.current) return;
-    if (remote) setSnapshot(v => ({...v, state: 'error', message: 'The camera reported an error. Retrying; if this continues, stop sharing and ask your invigilator for help.'}));
-    else setFrameState('unavailable');
+    setSnapshot(v => ({...v, state: 'error', message: 'The camera reported an error. Retrying; if this continues, stop sharing and ask your invigilator for help.'}));
   };
-  const changeCamera = () => Alert.alert('Change camera view?', remote ? 'Images from the new view will be sent to the exam server, where your invigilator can see them.' : 'The new view will be shared with your exam laptop.', [{text:'Cancel',style:'cancel'},{text:'Change camera',onPress:()=>setCameraType(v=>v==='front'?'back':'front')}]);
+  const changeCamera = () => Alert.alert('Change camera view?', 'Images from the new view will be sent to the exam server, where your invigilator can see them.', [{text:'Cancel',style:'cancel'},{text:'Change camera',onPress:()=>setCameraType(v=>v==='front'?'back':'front')}]);
   // Pairing links (QR code scanned in-app, or phoneproctor://pair opened by the
   // camera app) only fill the form; the student still reviews, consents and pairs.
   function applyPairingUri(text) {
@@ -249,20 +160,20 @@ export default function App() {
     if (!mounted.current) return;
     setError(''); setScanning(true);
   }
-  const confirmStop = () => Alert.alert('Stop sharing?', remote?'Camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.':'Your camera, microphone and movement sharing will stop. Your exam laptop will see the disconnection.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected',remote?'Sharing stopped. Ask your invigilator for a new pairing code to pair again.':'Sharing stopped. You can connect again when you are ready.')}]);
+  const confirmStop = () => Alert.alert('Stop sharing?', 'Camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
 
   const devPreview = __DEV__ && !active ? DEV_PREVIEWS[previewIndex] : null;
   const statusProps = devPreview ? {
-    paired: devPreview.paired, remote: true, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam,
+    paired: devPreview.paired, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam,
     lastStoredAt: devPreview.stored ? new Date(2026, 10, 28, 14, 32, 5) : null, error: devPreview.error || '', address: devPreview.paired ? 'https://exam.example.edu' : '',
     preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
     onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
   } : {
-    paired: active, remote, snapshot, connection, exam, lastStoredAt, error, address,
-    preview: active && (!remote || snapshot.captureAllowed) ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
-    onStop: confirmStop, onChangeCamera: changeCamera, frameState, audioState, sensors,
+    paired: active, snapshot, connection, exam, lastStoredAt, error, address,
+    preview: active && snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
+    onStop: confirmStop, onChangeCamera: changeCamera,
   };
-  const needsAttention = active && (connection !== 'connected' || (remote && ['error','unavailable','reconnecting'].includes(snapshot.state)) || (!remote && frameState === 'unavailable'));
+  const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state));
   const tabs = [
     {key: 'pair', label: 'Pair', icon: QrCode},
     {key: 'status', label: 'Status', icon: Activity, dot: needsAttention && tab !== 'status'},

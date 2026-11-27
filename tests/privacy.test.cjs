@@ -6,39 +6,9 @@ const babel=require('@babel/core');
 function load(file,mocks,globals={}){
   const source=babel.transformSync(fs.readFileSync(require.resolve(file),'utf8'),{babelrc:false,configFile:false,plugins:['@babel/plugin-transform-modules-commonjs']}).code;
   const module={exports:{}};
-  vm.runInNewContext(source,{module,exports:module.exports,require:name=>mocks[name],console,WebSocket:{OPEN:1},setTimeout,clearTimeout,...globals});
+  vm.runInNewContext(source,{module,exports:module.exports,require:name=>mocks[name],console,setTimeout,clearTimeout,...globals});
   return module.exports;
 }
-test('a frame captured before stop is deleted without sending after stop',async()=>{
-  let finishCapture;const sent=[];const deleted=[];
-  const {WSFrameService}=load('../src/services/WSFrameService.js',{'react-native-fs':{readFile:async()=> 'private-frame',unlink:async path=>deleted.push(path)}});
-  const service=new WSFrameService();service.isCapturing=true;service.generation=1;
-  service.socket={readyState:1,bufferedAmount:0,send:data=>sent.push(data)};
-  service.cameraRef={current:{capture:()=>new Promise(resolve=>finishCapture=resolve)}};
-  const capture=service._captureAndSend(1);service.stop();finishCapture({uri:'file:///private/frame.jpg'});await capture;
-  assert.deepEqual(sent,[]);assert.deepEqual(deleted,['/private/frame.jpg']);
-});
-test('capture files are deleted when reading fails',async()=>{
-  const deleted=[];
-  const {WSFrameService}=load('../src/services/WSFrameService.js',{'react-native-fs':{readFile:async()=>{throw new Error('disk read');},unlink:async path=>deleted.push(path)}});
-  const service=new WSFrameService();service.isCapturing=true;service.generation=1;
-  service.socket={readyState:1,send:()=>{throw new Error('must not send');}};service.cameraRef={current:{capture:async()=>({uri:'file:///private/frame.jpg'})}};
-  await service._captureAndSend(1);assert.deepEqual(deleted,['/private/frame.jpg']);assert.equal(service.capturing,false);
-});
-test('microphone granted after stop immediately closes all new tracks',async()=>{
-  let grant;let stopped=0;let released=0;
-  const {WebRTCService}=load('../src/services/WebRTCService.js',{'react-native-webrtc':{mediaDevices:{getUserMedia:()=>new Promise(resolve=>grant=resolve)}}});
-  const service=new WebRTCService();const starting=service.start({});service.stop();
-  grant({getTracks:()=>[{stop:()=>stopped++}],release:()=>released++});await starting;
-  assert.equal(stopped,1);assert.equal(released,1);assert.equal(service.localStream,null);
-});
-test('failed private file cleanup stops capture and exposes the failure',async()=>{
-  const statuses=[];
-  const {WSFrameService}=load('../src/services/WSFrameService.js',{'react-native-fs':{readFile:async()=> 'frame',unlink:async()=>{throw new Error('denied');}}});
-  const service=new WSFrameService();service.isCapturing=true;service.generation=1;service.onStatus=s=>statuses.push(s);
-  service.socket={readyState:1,send:()=>{}};service.cameraRef={current:{capture:async()=>({uri:'file:///private/frame.jpg'})}};
-  await service._captureAndSend(1);assert.equal(service.isCapturing,false);assert.equal(statuses.at(-1),'cleanup-failed');
-});
 test('remote pairing enforces HTTPS and strips unsafe URL inputs',()=>{
   const {normalizeApiBase}=load('../src/services/PhoneSession.js',{'react-native-fs':{},'react-native':{NativeModules:{}}},{URL});
   assert.equal(normalizeApiBase('https://exams.example'),'https://exams.example');
