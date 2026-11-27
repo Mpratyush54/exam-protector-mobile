@@ -1,8 +1,11 @@
 import React, {useEffect, useState} from 'react';
 import {KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {NOTICES_UNAVAILABLE} from '../services/Consent';
 import {Archive, Camera, Check, Hash, KeyRound, Keyboard, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
 import {AppMark, Button, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {radii, spacing, touch, type, useTheme} from '../theme';
+import {normalizeApiBase} from '../services/PhoneSession';
+import {fetchConsentNotices} from '../services/Consent';
 
 // Consent and disclosure copy. It must match what the app does (PhoneMediaSession,
 // PhoneSession, native PhoneMedia); keep HelpScreen consistent with it.
@@ -29,6 +32,11 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
   const [sessionId, setSessionId] = useState('');
   const [pairingToken, setPairingToken] = useState('');
   const [consent, setConsent] = useState(false);
+  const [consentAt, setConsentAt] = useState(0);
+  // The consent shown is the exam server's published notice text (its hash is
+  // recorded after pairing). Built-in CONSENT is used only for older servers (404).
+  const [notices, setNotices] = useState({status: 'idle'});
+  const [noticeRequest, setNoticeRequest] = useState(0);
   const busy = state === 'permissions' || state === 'connecting';
 
   // A scanned QR code or deep link fills the fields for review. Consent is
@@ -40,8 +48,27 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
   }, [prefill]);
   useEffect(() => { if (manualRequest) { setConsent(false); setEntry('manual'); } }, [manualRequest]);
 
-  const ready = consent && address.trim() && sessionId.trim() && pairingToken.trim();
-  const pair = () => onConnect(address, {sessionId: sessionId.trim(), pairingToken: pairingToken.trim()});
+  useEffect(() => {
+    if (entry === 'choose') { setNotices({status: 'idle'}); return undefined; }
+    let origin;
+    try { origin = normalizeApiBase(address, __DEV__); } catch (_) { setNotices({status: 'idle'}); return undefined; }
+    let cancelled = false;
+    setConsent(false);
+    setNotices({status: 'loading', origin});
+    // Typed addresses settle first; a scanned address loads at once.
+    const timer = setTimeout(() => {
+      fetchConsentNotices({apiBase: origin, fetch: (...args) => fetch(...args)})
+        .then(result => { if (!cancelled) setNotices({...result, origin}); })
+        .catch(() => { if (!cancelled) setNotices({status: 'error', origin}); });
+    }, entry === 'manual' ? 700 : 0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [entry, address, noticeRequest]);
+
+  const noticesReady = notices.status === 'ok' || notices.status === 'unsupported';
+  const ready = consent && noticesReady && address.trim() && sessionId.trim() && pairingToken.trim();
+  const pair = () => onConnect(address, {sessionId: sessionId.trim(), pairingToken: pairingToken.trim(),
+    consent: notices.status === 'ok' ? {notices: notices.notices, answeredAt: consentAt} : null});
+  const toggleConsent = () => { setConsentAt(Date.now()); setConsent(!consent); };
   const reset = next => { setEntry(next); setConsent(false); if (next === 'manual' && entry === 'choose') { setAddress(''); setSessionId(''); setPairingToken(''); } };
 
   return <KeyboardAvoidingView style={{flex: 1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -83,14 +110,25 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
           <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail={LIVE_VIDEO}/>
           <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera snapshots" detail={SNAPSHOTS}/>
           <Row multiline icon={Archive} iconColor={t.icon.orange} title="What is kept" detail={KEPT}/>
-          <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio or movement data is collected."/>
+          <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio is collected. During the room scan the motion sensor guides you on the phone only; motion data is never sent."/>
         </Section>
 
         {entry !== 'choose' && <>
-          <Pressable accessibilityRole="checkbox" accessibilityState={{checked: consent, disabled: busy}} disabled={busy} onPress={() => setConsent(!consent)} style={s.consent}>
+          {notices.status === 'loading' && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.xl}]}>Loading the consent notice from your exam server…</Text>}
+          {notices.status === 'error' && <>
+            <Notice tone="error" role="alert">{notices.message || NOTICES_UNAVAILABLE}</Notice>
+            <Button variant="secondary" style={{marginTop: spacing.sm}} label="Try loading the notice again" onPress={() => setNoticeRequest(n => n + 1)} disabled={busy}/>
+          </>}
+          {noticesReady && <Pressable accessibilityRole="checkbox" accessibilityState={{checked: consent, disabled: busy}} disabled={busy} onPress={toggleConsent} style={s.consent}>
             <View style={[s.checkbox, {borderColor: consent ? t.primary : t.borderStrong, backgroundColor: consent ? t.primary : t.background}]}>{consent && <Check size={16} color={t.primaryText} strokeWidth={3}/>}</View>
-            <Text style={[type.footnote, {color: t.text, flex: 1}]}>{CONSENT}</Text>
-          </Pressable>
+            {notices.status === 'ok'
+              ? <View style={{flex: 1, gap: spacing.sm}}>
+                <Text style={[type.footnote, {color: t.text, fontWeight: '600'}]}>I agree:</Text>
+                {/* Shown verbatim: the server records the hash of exactly this text. */}
+                {notices.notices.map(n => <Text key={n.id} style={[type.footnote, {color: t.text}]}>{n.text}</Text>)}
+              </View>
+              : <Text style={[type.footnote, {color: t.text, flex: 1}]}>{CONSENT}</Text>}
+          </Pressable>}
         </>}
 
 
@@ -103,7 +141,7 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
         {entry !== 'choose' && !busy && <Button variant="ghost" label="Start over" onPress={() => { setEntry('choose'); setConsent(false); setAddress(''); setSessionId(''); setPairingToken(''); }}/>}
       </>}
 
-      <View style={s.footer}><ShieldCheck size={15} color={t.muted}/><Text style={[type.caption, {color: t.muted, flexShrink: 1}]}>No video or images are captured until you pair and your invigilator starts the exam.</Text></View>
+      <View style={s.footer}><ShieldCheck size={15} color={t.muted}/><Text style={[type.caption, {color: t.muted, flexShrink: 1}]}>No video or images are captured until you pair. Before the exam, live video is on only while you do a pre-exam check.</Text></View>
     </ScrollView>
   </KeyboardAvoidingView>;
 }

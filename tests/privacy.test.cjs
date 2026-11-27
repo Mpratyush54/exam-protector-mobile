@@ -66,8 +66,13 @@ test('consent and help disclose live video, both cameras, live viewing and what 
   // Pre-exam checks: consent and help say live video runs for checks and that they are recorded and may be redone.
   assert.match(consent, /Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded\./);
   for (const phrase of [/Before your exam/, /recorded and kept as evidence according to your institution's policy/, /may ask you to redo a check/, /live video is on only while you do a pre-exam check/]) assert.match(help, phrase);
-  // The self-test is development-only and must be required behind __DEV__.
   const app = fs.readFileSync(require.resolve('../App.js'), 'utf8');
+  // Consent (#104): the server's notice text is shown verbatim and gates Pair; the record is sent after pairing.
+  assert.match(pair, /fetchConsentNotices\(/);
+  assert.match(pair, /const ready = consent && noticesReady && /);
+  assert.match(pair, /notices\.notices\.map\(n => <Text key=\{n\.id\}[^>]*>\{n\.text\}<\/Text>\)/);
+  assert.match(app, /recordConsent\(\{apiBase:target,credential,notices:options\.consent\.notices/);
+  // The self-test is development-only and must be required behind __DEV__.
   assert.match(app, /const MediaSelfTest = __DEV__ \? require\('\.\/src\/screens\/MediaSelfTestScreen'\)\.default : null;/);
   assert.doesNotMatch(app, /import .*MediaSelfTestScreen/);
 });

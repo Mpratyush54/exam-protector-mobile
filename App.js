@@ -12,6 +12,7 @@ import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
 import {MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
 import {CHECKS_IDLE, PrecheckSession} from './src/services/PrecheckSession';
+import {recordConsent} from './src/services/Consent';
 import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
 import {spacing, type, useTheme} from './src/theme';
@@ -183,6 +184,9 @@ function PhoneProctor() {
       try{credential=await pairPhone(target,options.sessionId,options.pairingToken,pairingController.current.signal);}finally{clearTimeout(timeout);}
       if(attempt!==generation.current){unpairPhone(target,credential);return;}
       credentialRef.current=credential;
+      // Record the consent the student gave (best effort; older servers answer 404).
+      if(options.consent)recordConsent({apiBase:target,credential,notices:options.consent.notices,answeredAt:options.consent.answeredAt,fetch:(...args)=>fetch(...args)})
+        .then(result=>{if(__DEV__&&result!=='recorded')console.warn(`Consent record: ${result}`);});
       // The student left the app while the pairing request was in flight.
       if(AppState.currentState==='background'){stop('disconnected',LEFT_APP);return;}
       setState('connected');

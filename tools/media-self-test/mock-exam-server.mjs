@@ -17,7 +17,7 @@
 import {createServer} from 'node:http';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {createHmac, randomBytes, randomUUID} from 'node:crypto';
+import {createHash, createHmac, randomBytes, randomUUID} from 'node:crypto';
 
 const port = Number(process.argv[2] || 27870);
 const livekitUrl = process.argv[3] || 'ws://10.0.2.2:27880';
@@ -37,6 +37,11 @@ const REASONS = {pass: '', review: 'Sent to your invigilator for review.', fail:
 const PHONE = ['pair_phone', 'room_scan', 'desk_sweep', 'ear_check', 'placement'];
 const checks = Object.fromEntries(PHONE.map(step => [step, {step, required: true, state: 'pending', attempt: 1, performed_on: 'phone', instructions: '', message: ''}]));
 checks.id_face = {step: 'id_face', required: true, state: 'passed', attempt: 1, performed_on: 'laptop', instructions: '', message: ''};
+// Consent notices (copy of the phone notices in Phone-Proctor server/consent/notices.v1.json).
+const NOTICES = [
+  {id: 'phone.snapshot.v1', device: 'phone', capabilities: ['snapshot'], text: {en: "This phone will take still photos of your desk and screen while your exam is running and send them to your institution's exam service. Invigilators assigned to your exam can see them. Photos linked to a flag are kept for review for up to one year after the exam closes; other photos are deleted about 90 days after the exam closes, unless your institution must keep them longer for an appeal or a legal reason."}},
+  {id: 'phone.live_video.v1', device: 'phone', capabilities: ['live_video'], text: {en: 'This phone will stream live video of your desk to the invigilators assigned to your exam while it is running. Live video is watched as it happens and is not recorded or stored.'}},
+].map(n => ({...n, sha256: {en: createHash('sha256').update(n.text.en, 'utf8').digest('hex')}}));
 const ready = () => Object.values(checks).every(c => !c.required || c.state === 'passed');
 const readBody = req => new Promise(resolve => { let data = ''; req.on('data', c => { data += c; }); req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (_) { resolve(null); } }); });
 function verdict(step) {
@@ -62,6 +67,7 @@ createServer((req, res) => {
   console.log(new Date().toISOString(), req.method, path);
   if (path === `/api/v1/sessions/${session}/phone-pair`) return send(res, 200, {session_id: session, kind: 'phone', can_register_agent: false, device_credential_id: device, refresh_token: secret});
   if (path === '/mock/state') { state = new URL(req.url, 'http://x').searchParams.get('state') || state; return send(res, 200, {state}); }
+  if (path === '/api/v1/consent/notices') return process.env.CONSENT === 'off' ? send(res, 404, {error: 'not found'}) : send(res, 200, {version: 'v1', default_locale: 'en', notices: NOTICES});
   if (path === '/mock/checks') return send(res, 200, {steps: Object.values(checks), ready: ready()});
   if (path === '/mock/redo') {
     const step = new URL(req.url, 'http://x').searchParams.get('step');
@@ -71,6 +77,13 @@ createServer((req, res) => {
   }
   if (!authorized) return send(res, 401, {error: 'invalid device credential'});
   if (path.endsWith('/phone-status')) return send(res, 200, {desired: state, observed: state, camera_enabled: true, may_capture: state === 'IN_EXAM', storage_configured: true, laptop_ready: true});
+  if (path.endsWith('/consent') && req.method === 'POST') return readBody(req).then(body => {
+    const records = (body?.consents || []).map(c => ({c, notice: NOTICES.find(n => n.id === c.notice_id)}));
+    if (!records.length || records.some(r => !r.notice)) return send(res, 400, {error: 'unknown notice'});
+    if (records.some(r => r.notice.sha256[r.c.locale || 'en'] !== r.c.notice_sha256)) return send(res, 409, {code: 'NOTICE_MISMATCH', error: 'notice text mismatch'});
+    console.log(new Date().toISOString(), 'consent recorded', records.map(r => `${r.c.notice_id}:${r.c.granted}`).join(' '));
+    return send(res, 201, {records: records.map(r => ({notice_id: r.c.notice_id, granted: r.c.granted}))});
+  });
   const check = /\/checks\/([a-z_]+)\/(start|complete)$/.exec(path);
   if (path.endsWith('/checks') && req.method === 'GET') return send(res, 200, {steps: Object.values(checks), ready: ready()});
   if (check && req.method === 'POST') {
