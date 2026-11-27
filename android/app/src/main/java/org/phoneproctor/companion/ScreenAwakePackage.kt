@@ -21,6 +21,6 @@ class ScreenAwakeModule(context: ReactApplicationContext) : ReactContextBaseJava
   }
 }
 class ScreenAwakePackage : ReactPackage {
-  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(ScreenAwakeModule(context), EvidenceImageModule(context), PhoneMediaModule(context))
+  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(ScreenAwakeModule(context), EvidenceImageModule(context), PhoneMediaModule(context), RoomScanMotionModule(context))
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = listOf(PhoneMediaPreviewManager())
 }

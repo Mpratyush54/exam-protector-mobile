@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.VideoSink
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
@@ -358,6 +360,41 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         continuation.resumeWithException(MediaError("CAMERA_UNAVAILABLE", "CameraX is unavailable: ${e.message}", false))
       }
     }, ContextCompat.getMainExecutor(context))
+  }
+
+  // ------------------------------------------------------------------ stills
+
+  /**
+   * One JPEG from the next back-camera frame being published (pre-exam
+   * placement check). Silent: no capture use case, no shutter. [done] runs
+   * once, on a worker thread, with the still or an error.
+   */
+  fun captureStill(timeoutMs: Long, done: (Result<StillEncoder.Still>) -> Unit) {
+    val track = backTrack
+    if (track == null || state != "connected") { done(Result.failure(MediaError("NOT_LIVE", "Live video is not running.", true))); return }
+    val taken = AtomicBoolean(false)
+    lateinit var sink: VideoSink
+    val detach = { scope.launch { try { track.removeRenderer(sink) } catch (_: Exception) { } } }
+    sink = VideoSink { frame ->
+      if (!taken.compareAndSet(false, true)) return@VideoSink
+      // Runs on the capture thread, where the texture can be read back.
+      val i420 = try { frame.buffer.toI420() } catch (e: Exception) { null }
+      val rotation = frame.rotation
+      detach()
+      if (i420 == null) { done(Result.failure(MediaError("STILL_FAILED", "The camera frame could not be read.", true))); return@VideoSink }
+      val width = i420.width
+      val height = i420.height
+      val bytes = try { StillEncoder.nv21(i420) } finally { i420.release() }
+      Thread { done(runCatching { StillEncoder.encode(bytes, width, height, rotation) }) }.start()
+    }
+    try { track.addRenderer(sink) } catch (e: Exception) { done(Result.failure(MediaError("STILL_FAILED", e.message ?: "Could not read the camera.", true))); return }
+    scope.launch {
+      delay(timeoutMs)
+      if (taken.compareAndSet(false, true)) {
+        detach()
+        done(Result.failure(MediaError("STILL_TIMEOUT", "The camera did not deliver a frame in time.", true)))
+      }
+    }
   }
 
   // ------------------------------------------------------------------ teardown

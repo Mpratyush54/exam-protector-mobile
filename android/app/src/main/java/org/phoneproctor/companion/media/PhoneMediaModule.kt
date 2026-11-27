@@ -20,7 +20,7 @@ import org.phoneproctor.companion.MainActivity
 /**
  * JavaScript API (interop layer, like ScreenAwake and EvidenceImage):
  *   start({url, token, preferDual, backResolution: '1280x720', frontResolution: '640x480', fps})
- *   stop(), refreshToken(token), diagnostics()
+ *   stop(), refreshToken(token), diagnostics(), captureStill() -> {base64, bytes, width, height}
  * Events on DeviceEventEmitter / NativeEventEmitter, name "PhoneMediaEvent", body {type, ...}:
  *   state {state: connecting|connected|reconnecting|disconnected|error, reason}
  *   cameraMode {mode: dual|back-only-switching|back-only}
@@ -125,6 +125,27 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
     }
   }
 
+  /**
+   * Silent JPEG still (at most 300 KB, upright, no EXIF) from the back camera
+   * frame being published. Resolves {base64, bytes, width, height}; rejects
+   * NOT_LIVE when live video is not running (the app then uses a snapshot).
+   */
+  @ReactMethod fun captureStill(promise: Promise) {
+    main.post {
+      val running = engine
+      if (running == null || !running.running) { promise.reject("NOT_LIVE", "Live video is not running."); return@post }
+      running.captureStill(STILL_TIMEOUT_MS) { result ->
+        result.fold(
+          onSuccess = { still -> promise.resolve(Arguments.createMap().apply {
+            putString("base64", android.util.Base64.encodeToString(still.jpeg, android.util.Base64.NO_WRAP))
+            putInt("bytes", still.jpeg.size); putInt("width", still.width); putInt("height", still.height)
+          }) },
+          onFailure = { e -> promise.reject((e as? PhoneMediaEngine.MediaError)?.code ?: "STILL_FAILED", e.message ?: "The still could not be captured.", e) },
+        )
+      }
+    }
+  }
+
   // Required by NativeEventEmitter.
   @ReactMethod fun addListener(eventName: String) = Unit
   @ReactMethod fun removeListeners(count: Double) = Unit
@@ -168,6 +189,7 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
   companion object {
     const val NAME = "PhoneMedia"
     const val EVENT = "PhoneMediaEvent"
+    const val STILL_TIMEOUT_MS = 8_000L
     /** The running engine, for the on-screen preview view. */
     @Volatile internal var current: PhoneMediaEngine? = null
   }
