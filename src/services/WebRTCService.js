@@ -12,7 +12,7 @@ const configuration = {
     iceCandidatePoolSize: 0
 };
 
-class WebRTCService {
+export class WebRTCService {
     constructor() {
         this.pc = null;
         this.localStream = null;
@@ -21,6 +21,9 @@ class WebRTCService {
     }
 
     async start(socket, isFront = false) {
+        this.stop();
+        const generation = this.generation;
+        this.status = 'connecting';
         this.socket = socket;
         console.log('[WebRTC] Starting (audio only transport)...');
 
@@ -31,11 +34,13 @@ class WebRTCService {
                 video: false, // Video handled by WSFrameService
             });
 
+            if (generation !== this.generation) { stream.getTracks().forEach(t => t.stop()); stream.release?.(); return; }
             this.localStream = stream;
             console.log('[WebRTC] Got Audio Stream');
         } catch (err) {
             console.error('[WebRTC] Failed to get audio', err);
-            return;
+            this.status = 'unavailable';
+            throw err;
         }
 
         // 2. Create Peer Connection
@@ -62,18 +67,23 @@ class WebRTCService {
 
         // 5. Monitor ICE state
         this.pc.oniceconnectionstatechange = () => {
+            if (generation !== this.generation) return;
             const state = this.pc?.iceConnectionState;
+            this.status = state === 'connected' || state === 'completed' ? 'live' : ['failed','disconnected','closed'].includes(state) ? 'unavailable' : 'connecting';
             console.log(`[WebRTC] ICE State: ${state}`);
             if (state === 'connected' || state === 'completed') {
                 this.connected = true;
                 console.log('[WebRTC] ✅ Audio connected via WebRTC');
             }
+            if (['failed','disconnected','closed'].includes(state)) { this.stop(); this.status = 'unavailable'; }
         };
 
         // 6. Create Offer
         try {
             const offer = await this.pc.createOffer();
+            if (generation !== this.generation || !this.pc) return;
             await this.pc.setLocalDescription(offer);
+            if (generation !== this.generation || !this.pc) return;
 
             console.log('[WebRTC] Sending Offer');
             this.sendSignalingMessage('WEBRTC_OFFER', {
@@ -82,6 +92,8 @@ class WebRTCService {
             });
         } catch (err) {
             console.error('[WebRTC] Offer Error', err);
+            this.status = 'unavailable';
+            throw err;
         }
     }
 
@@ -102,6 +114,7 @@ class WebRTCService {
     }
 
     stop() {
+        this.generation = (this.generation || 0) + 1;
         if (this.localStream) {
             this.localStream.getTracks().forEach(t => t.stop());
             try { this.localStream.release(); } catch (e) { }
@@ -112,6 +125,8 @@ class WebRTCService {
         this.pc = null;
         this.localStream = null;
         this.connected = false;
+        this.socket = null;
+        this.status = 'off';
     }
 }
 

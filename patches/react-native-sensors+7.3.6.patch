@@ -1,0 +1,23 @@
+diff --git a/node_modules/react-native-sensors/android/build.gradle b/node_modules/react-native-sensors/android/build.gradle
+index f1526ec..d93f66d 100644
+--- a/node_modules/react-native-sensors/android/build.gradle
++++ b/node_modules/react-native-sensors/android/build.gradle
+@@ -23,6 +23,7 @@ buildscript {
+ apply plugin: 'com.android.library'
+ 
+ android {
++    namespace 'com.sensors'
+     compileSdkVersion safeExtGet('compileSdkVersion', 23)
+ 
+     defaultConfig {
+diff --git a/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml b/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
+index 6d0f8b0..5f5d7a2 100644
+--- a/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
++++ b/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
+@@ -1,5 +1,4 @@
+ 
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-          package="com.sensors">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ 
+ </manifest>

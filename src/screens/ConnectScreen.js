@@ -1,303 +1,44 @@
-import React, { useState, useEffect } from 'react';
-import {
-    View,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    StyleSheet,
-    KeyboardAvoidingView,
-    Platform,
-    FlatList,
-    ActivityIndicator
-} from 'react-native';
+import React, {useState} from 'react';
+import {View, Text, TextInput, Pressable, StyleSheet, ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform} from 'react-native';
+import {ShieldCheck, Link2, ChevronRight, Camera, Mic, Check} from 'lucide-react-native';
+import {theme as t} from '../theme';
 
-import NetInfo from '@react-native-community/netinfo';
-import DeviceInfo from 'react-native-device-info';
-
-import { scanNetworkForServer } from '../utils/networkScanner';
-import { Wifi, RefreshCcw } from 'lucide-react-native';
-import { checkTcpSupport } from '../services/socket';
-import { discoverServer } from '../services/discovery';
-
-export default function ConnectScreen({ onConnect }) {
-
-    const [ipAddress, setIpAddress] = useState('');
-    const [scanning, setScanning] = useState(true);
-    const [foundDevices, setFoundDevices] = useState([]);
-    const [myIp, setMyIp] = useState('');
-    const [networkState, setNetworkState] = useState(null);
-
-    const isSupported = checkTcpSupport();
-
-    useEffect(() => {
-        startScan();
-    }, []);
-
-    // 🔥 Get Network State (replacement for expo-network)
-    useEffect(() => {
-        const unsubscribe = NetInfo.addEventListener(state => {
-            setNetworkState(state);
-        });
-
-        return () => unsubscribe();
-    }, []);
-
-    // 🔥 Get IP Address
-    useEffect(() => {
-        const fetchIp = async () => {
-            try {
-                const ip = await DeviceInfo.getIpAddress();
-                setMyIp(ip);
-            } catch (e) {
-                console.log("IP fetch error:", e);
-            }
-        };
-
-        fetchIp();
-    }, []);
-
-    const startScan = async () => {
-        setScanning(true);
-        setFoundDevices([]);
-
-        discoverServer(3000).then(server => {
-            if (server) {
-                setFoundDevices(prev => {
-                    if (prev.some(d => d.ip === server.ip)) return prev;
-                    return [...prev, { ip: server.ip, name: `Server ${server.ip}` }];
-                });
-            }
-        });
-
-        await scanNetworkForServer(5000, (device) => {
-            setFoundDevices(prev => {
-                if (prev.some(d => d.ip === device.ip)) return prev;
-                return [...prev, device];
-            });
-        });
-
-        setScanning(false);
-    };
-
-    const handleConnect = (targetIp) => {
-        if (!targetIp) return;
-        onConnect(targetIp);
-    };
-
-    const isHotspot =
-        networkState?.type === 'cellular' ||
-        (myIp && (myIp.startsWith('192.168.43') || myIp.startsWith('172.20.10')));
-
-    return (
-        <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-            style={styles.container}
-        >
-
-            <View style={styles.header}>
-                <Text style={styles.headerTitle}>Connect to Device</Text>
-
-                {scanning ? (
-                    <ActivityIndicator size="small" color="#1DB954" />
-                ) : (
-                    <TouchableOpacity onPress={startScan}>
-                        <RefreshCcw size={24} color="#1DB954" />
-                    </TouchableOpacity>
-                )}
-            </View>
-
-            {isHotspot && (
-                <View style={styles.hotspotBanner}>
-                    <Wifi size={16} color="#000" />
-                    <Text style={styles.hotspotBannerText}>
-                        Hotspot Mode Active 📡
-                    </Text>
-                </View>
-            )}
-
-            <FlatList
-                data={foundDevices}
-                keyExtractor={(item) => item.ip}
-                renderItem={({ item }) => (
-                    <TouchableOpacity
-                        style={styles.deviceRow}
-                        onPress={() => handleConnect(item.ip)}
-                    >
-                        <Text style={styles.deviceName}>{item.name}</Text>
-                        <Text style={styles.deviceStatus}>{item.ip}</Text>
-                    </TouchableOpacity>
-                )}
-            />
-
-            <View style={styles.footer}>
-                <TextInput
-                    style={styles.input}
-                    value={ipAddress}
-                    onChangeText={setIpAddress}
-                    placeholder="192.168.1.X"
-                    placeholderTextColor="#535353"
-                />
-
-                <TouchableOpacity
-                    style={styles.connectButton}
-                    onPress={() => handleConnect(ipAddress)}
-                >
-                    <Text style={styles.connectButtonText}>Connect</Text>
-                </TouchableOpacity>
-            </View>
-
-        </KeyboardAvoidingView>
-    );
+export default function ConnectScreen({onConnect, state, error, onCancel}) {
+  const [address, setAddress] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [audio, setAudio] = useState(true);
+  const [mode, setMode] = useState('remote');
+  const [sessionId, setSessionId] = useState('');
+  const [pairingToken, setPairingToken] = useState('');
+  const remote = mode === 'remote';
+  const busy = state === 'permissions' || state === 'connecting';
+  return <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      <View style={s.brand}><View style={s.brandMark}><ShieldCheck size={22} color="white"/></View><Text style={s.brandText}>Phone Proctor</Text></View>
+      <View style={s.eyebrow}><View style={s.smallDot}/><Text style={s.eyebrowText}>YOUR EXAM COMPANION</Text></View>
+      <Text style={s.title}>A clear view.{'\n'}A fairer exam.</Text>
+      <Text style={s.description}>Connect your phone to your exam laptop. Review what you share before monitoring starts.</Text>
+      <View style={s.section}><Text style={s.sectionLabel}>CONNECTION</Text>
+        {!remote&&<View style={s.devLabel}><Text style={s.devText}>Unencrypted local development connection</Text></View>}
+        <Text style={s.label}>{remote?'Exam server address':'Laptop server address'}</Text>
+        <View style={s.inputWrap}><Link2 size={19} color={t.muted}/><TextInput accessibilityLabel="Server address" style={s.input} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder={remote?'https://exams.your-school.edu':'192.168.1.20'} placeholderTextColor="#8B8F98" value={address} onChangeText={setAddress} editable={!busy}/></View>
+        {remote?<>
+          <Text style={[s.label,{marginTop:18}]}>Session ID</Text><View style={s.inputWrap}><TextInput accessibilityLabel="Session ID" value={sessionId} onChangeText={setSessionId} editable={!busy} style={s.input} autoCapitalize="none" autoCorrect={false} placeholder="Provided by your invigilator" placeholderTextColor="#8B8F98"/></View>
+          <Text style={[s.label,{marginTop:18}]}>One-time pairing code</Text><View style={s.inputWrap}><TextInput accessibilityLabel="One-time pairing code" value={pairingToken} onChangeText={setPairingToken} editable={!busy} style={s.input} autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="Paste your pairing code" placeholderTextColor="#8B8F98"/></View>
+          <Text style={s.hint}>Your invigilator provides these details. Codes expire after five minutes and can be used once. Your paired credential stays in memory until you disconnect.</Text>
+        </>:<Text style={s.hint}>Use the address shown on your laptop. Both devices must be on a trusted network. Local traffic is not encrypted.</Text>}
+        {__DEV__&&<Pressable disabled={busy} onPress={()=>{setMode(remote?'local':'remote');setAddress('');setConsent(false);}} style={s.cancel}><Text style={s.cancelText}>{remote?'Use local development mode':'Use secure exam pairing'}</Text></Pressable>}
+      </View>
+      <View style={s.section}><Text style={s.sectionLabel}>WHAT YOU SHARE</Text>
+        <View style={s.row}><View style={s.icon}><Camera size={20} color={t.blue}/></View><View style={s.rowBody}><Text style={s.rowTitle}>{remote?'Camera snapshots':'Camera & movement'}</Text><Text style={s.rowHint}>{remote?'A private camera snapshot every few seconds':'Camera frames and device motion while connected'}</Text></View></View>
+        {remote?<View style={s.row}><View style={s.icon}><Mic size={20} color={t.muted}/></View><View style={s.rowBody}><Text style={s.rowTitle}>Microphone is off</Text><Text style={s.rowHint}>Audio and motion sharing are unavailable in remote mode.</Text></View></View>:<Pressable accessibilityRole="switch" accessibilityLabel="Share microphone audio" accessibilityState={{checked:audio,disabled:busy}} disabled={busy} style={s.row} onPress={()=>setAudio(!audio)}><View style={s.icon}><Mic size={20} color={t.blue}/></View><View style={s.rowBody}><Text style={s.rowTitle}>Microphone</Text><Text style={s.rowHint}>{audio ? 'Share audio during monitoring' : 'Audio sharing is off'}</Text></View><View style={[s.toggle,audio&&s.toggleOn]}><View style={[s.thumb,audio&&s.thumbOn]}/></View></Pressable>}
+      </View>
+      <Pressable accessibilityRole="checkbox" accessibilityState={{checked:consent,disabled:busy}} disabled={busy} onPress={()=>setConsent(!consent)} style={s.consent}><View style={[s.checkbox,consent&&s.checked]}>{consent&&<Check size={14} color="white"/>}</View><Text style={s.consentText}>{remote?'I agree to share camera snapshots with my exam administrator for this exam.':'I agree to share the selected camera, motion and audio data with this laptop for my exam.'}</Text></Pressable>
+      {!!error && <View accessibilityRole="alert" style={s.error}><Text style={s.errorText}>{error}</Text></View>}
+      <Pressable accessibilityRole="button" disabled={busy||!consent||!address.trim()||(remote&&(!sessionId.trim()||!pairingToken.trim()))} style={[s.primary,(busy||!consent||!address.trim()||(remote&&(!sessionId.trim()||!pairingToken.trim())))&&s.disabled]} onPress={()=>onConnect(address,{audio:!remote&&audio,mode,sessionId:sessionId.trim(),pairingToken:pairingToken.trim()})}>{busy?<ActivityIndicator color="white"/>:<><Text style={s.primaryText}>{remote?'Pair with exam':'Connect to laptop'}</Text><ChevronRight size={18} color="white"/></>}</Pressable>
+      {busy&&<><Text accessibilityLiveRegion="polite" style={s.progress}>{state==='permissions'?'Checking camera and microphone permissions…':'Connecting to your laptop…'}</Text><Pressable accessibilityRole="button" onPress={onCancel} style={s.cancel}><Text style={s.cancelText}>Cancel connection</Text></Pressable></>}
+      <View style={s.footer}><ShieldCheck size={15} color={t.muted}/><Text style={s.footerText}>Nothing is recorded until you connect.</Text></View>
+    </ScrollView>
+  </KeyboardAvoidingView>;
 }
-//  component
-
-const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: '#121212', // Spotify Dark
-        paddingTop: Platform.OS === 'android' ? 40 : 0,
-    },
-    header: {
-        padding: 24,
-        paddingBottom: 12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-    },
-    headerTitle: {
-        fontSize: 24,
-        fontWeight: 'bold',
-        color: 'white',
-    },
-    headerSubtitle: {
-        fontSize: 14,
-        color: '#B3B3B3',
-        marginTop: 4,
-    },
-    hotspotBanner: {
-        backgroundColor: '#1DB954',
-        marginHorizontal: 20,
-        padding: 12,
-        borderRadius: 8,
-        flexDirection: 'row',
-        alignItems: 'center',
-        marginBottom: 16,
-    },
-    hotspotBannerText: {
-        color: 'black',
-        fontWeight: 'bold',
-        fontSize: 12,
-        flex: 1,
-    },
-    deviceListContainer: {
-        flex: 1,
-        paddingHorizontal: 20,
-    },
-    emptyState: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-        opacity: 0.7,
-    },
-    pulseCircle: {
-        position: 'absolute',
-        width: 200,
-        height: 200,
-        borderRadius: 100,
-        backgroundColor: 'rgba(29, 185, 84, 0.1)',
-        transform: [{ scale: 0.8 }],
-    },
-    pulsing: {
-        // Add pulse animation logic if needed, simplifed for now
-    },
-    emptyText: {
-        color: '#B3B3B3',
-        marginTop: 16,
-        fontSize: 16,
-    },
-    retryButton: {
-        marginTop: 20,
-        padding: 12,
-        backgroundColor: '#282828',
-        borderRadius: 20,
-    },
-    retryText: {
-        color: 'white',
-        fontWeight: 'bold',
-    },
-    deviceRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: 16,
-        borderBottomWidth: 1,
-        borderBottomColor: '#282828',
-    },
-    iconContainer: {
-        width: 48,
-        height: 48,
-        backgroundColor: '#282828',
-        borderRadius: 8,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginRight: 16,
-    },
-    laptopIcon: {
-        width: 24,
-        height: 16,
-        borderWidth: 2,
-        borderColor: '#B3B3B3',
-        borderRadius: 2,
-    },
-    deviceInfo: {
-        flex: 1,
-    },
-    deviceName: {
-        fontSize: 16,
-        fontWeight: 'bold',
-        color: '#1DB954', // Spotify Green
-        marginBottom: 4,
-    },
-    deviceStatus: {
-        fontSize: 12,
-        color: '#B3B3B3',
-        flexDirection: 'row',
-        alignItems: 'center',
-    },
-    footer: {
-        padding: 24,
-        borderTopWidth: 1,
-        borderTopColor: '#282828',
-        backgroundColor: '#121212',
-    },
-    footerLink: {
-        color: 'white',
-        textAlign: 'center',
-        fontWeight: 'bold',
-    },
-    manualContainer: {
-        gap: 12,
-    },
-    input: {
-        backgroundColor: '#282828',
-        color: 'white',
-        padding: 16,
-        borderRadius: 8,
-        fontSize: 16,
-    },
-    connectButton: {
-        backgroundColor: 'white',
-        padding: 16,
-        borderRadius: 30, // Pill shape
-        alignItems: 'center',
-    },
-    connectButtonText: {
-        color: 'black',
-        fontWeight: 'bold',
-        fontSize: 16,
-    },
-    cancelLink: {
-        color: '#B3B3B3',
-        textAlign: 'center',
-        marginTop: 8,
-    },
-});
+const s=StyleSheet.create({flex:{flex:1,backgroundColor:t.background},content:{padding:26,paddingBottom:32,maxWidth:620,width:'100%',alignSelf:'center'},brand:{flexDirection:'row',alignItems:'center',gap:10,marginBottom:52},brandMark:{backgroundColor:t.text,width:35,height:35,borderRadius:10,alignItems:'center',justifyContent:'center'},brandText:{fontSize:20,fontWeight:'700',color:t.text,letterSpacing:-.6},eyebrow:{flexDirection:'row',alignItems:'center',gap:7,marginBottom:18},smallDot:{height:6,width:6,borderRadius:3,backgroundColor:t.blue},eyebrowText:{fontSize:10,letterSpacing:1.7,fontWeight:'600',color:t.muted},title:{fontSize:37,lineHeight:43,fontWeight:'600',letterSpacing:-1.4,color:t.text},description:{fontSize:15,lineHeight:23,color:t.muted,marginTop:18,marginBottom:36},section:{borderTopWidth:1,borderTopColor:t.border,paddingTop:21,marginBottom:26},sectionLabel:{fontSize:10,letterSpacing:1.6,color:t.muted,fontWeight:'600',marginBottom:18},devLabel:{alignSelf:'flex-start',backgroundColor:t.amberSoft,paddingHorizontal:8,paddingVertical:5,borderRadius:5,marginBottom:17},devText:{fontSize:11,color:t.amber},label:{fontSize:13,color:t.text,fontWeight:'500',marginBottom:9},inputWrap:{borderColor:t.border,borderWidth:1,borderRadius:9,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:13},input:{flex:1,height:50,fontSize:15,color:t.text},hint:{fontSize:12,color:t.muted,lineHeight:19,marginTop:10},row:{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12},icon:{width:36,height:36,borderRadius:8,backgroundColor:t.blueSoft,alignItems:'center',justifyContent:'center'},rowBody:{flex:1},rowTitle:{fontSize:14,color:t.text,fontWeight:'500'},rowHint:{fontSize:12,color:t.muted,marginTop:4,lineHeight:17},toggle:{width:38,height:23,borderRadius:14,backgroundColor:'#DDDFE4',justifyContent:'center',padding:3},toggleOn:{backgroundColor:t.blue},thumb:{height:17,width:17,borderRadius:10,backgroundColor:'white'},thumbOn:{alignSelf:'flex-end'},consent:{flexDirection:'row',gap:11,marginBottom:24},checkbox:{width:19,height:19,borderWidth:1,borderColor:'#BFC3CC',borderRadius:4,alignItems:'center',justifyContent:'center',marginTop:2},checked:{backgroundColor:t.blue,borderColor:t.blue},consentText:{fontSize:12,lineHeight:19,color:t.muted,flex:1},primary:{height:50,borderRadius:8,backgroundColor:t.blue,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8},primaryText:{color:'white',fontWeight:'600',fontSize:14},disabled:{opacity:.45},footer:{flexDirection:'row',gap:7,justifyContent:'center',marginTop:26},footerText:{fontSize:11,color:t.muted},error:{backgroundColor:'#FFF1F1',padding:13,borderRadius:8,marginBottom:16},errorText:{color:t.red,fontSize:13,lineHeight:20},progress:{textAlign:'center',fontSize:12,color:t.muted,marginTop:12},cancel:{padding:12,alignItems:'center'},cancelText:{fontSize:13,color:t.blue},notice:{backgroundColor:t.amberSoft,padding:16,borderRadius:8,gap:10},noticeText:{color:t.amber,fontSize:13,lineHeight:21}});

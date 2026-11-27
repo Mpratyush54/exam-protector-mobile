@@ -1,0 +1,23 @@
+package com.anonymous.mobileapp
+
+import android.view.WindowManager
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.uimanager.ViewManager
+
+class ScreenAwakeModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+  override fun getName() = "ScreenAwake"
+  @ReactMethod fun setAwake(enabled: Boolean) {
+    currentActivity?.runOnUiThread {
+      if (enabled) currentActivity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      else currentActivity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+}
+class ScreenAwakePackage : ReactPackage {
+  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(ScreenAwakeModule(context), EvidenceImageModule(context))
+  override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
+}
