@@ -15,11 +15,11 @@ phone app --HTTPS (pair, status, snapshots, unpair)--> Phone-Proctor server (Nod
 3. **Snapshots.** The phone takes a still image silently at random 3-7 s intervals, re-encodes it on the device (`EvidenceImage` native module, max 300 KB), and uploads it with its SHA-256 to `POST /api/v1/sessions/{id}/phone-snapshots`. The UI shows "Stored securely" only after the server confirms it stored the asset. Temporary image files are deleted after every attempt.
 4. **Leaving.** Leaving the app, turning off the screen or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` and discards the credential. A new pairing code is needed to continue.
 
-No audio or motion data is collected in this mode. Debug builds also contain an unencrypted local development mode (WebSocket frames, WebRTC audio, sensors) that is excluded from release builds.
+No audio or motion data is collected, and the app does not request the microphone. Pairing details can be typed, scanned from the console's QR code, or opened from a `phoneproctor://pair?...` link; they only fill the form, and the student still reviews, consents and pairs.
 
 ## Stack
 
-Bare React Native 0.74.5 (no Expo) with a checked-in native Android project. Camera access uses `react-native-camera-kit`, patched through `patch-package` (see `patches/`) for silent capture. There is no iOS project in this repository.
+Bare React Native 0.88.1 (New Architecture, Hermes, no Expo) with a checked-in native Android project: targetSdk 36, compileSdk 37, NDK 27.1, 16 KB page-size compatible native libraries, edge-to-edge layout. Application ID `org.phoneproctor.companion` (a placeholder to confirm before the first Play upload). Camera access uses `react-native-camera-kit`, patched through `patch-package` (see `patches/`) for silent capture. Release builds are minified with R8 and must be signed with an upload key supplied through environment variables or `~/.gradle/gradle.properties`; they never fall back to the debug key. There is no iOS project in this repository.
 
 ## Development
 
@@ -30,4 +30,4 @@ npm run bundle:android
 cd android; .\gradlew.bat assembleDebug --max-workers=2
 ```
 
-See [docs/SETUP.md](docs/SETUP.md) for requirements, preview APK builds and troubleshooting.
+See [docs/SETUP.md](docs/SETUP.md) for requirements, build types, release signing, the 16 KB page-size check, preview APK builds and troubleshooting.

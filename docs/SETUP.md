@@ -1,10 +1,22 @@
 # Mobile setup and release gates
 
-This is a bare React Native 0.74.5 application. The native Android sources are now checked in; they are restored from the exact installed React Native template, without Expo. The older `android.expo.backup` directory is archival and is never part of the build or Metro watch tree.
+This is a bare React Native 0.88.1 application (New Architecture, Hermes, no Expo). The native Android sources are checked in and follow the React Native 0.88.1 template (rn-diff-purge). The older `android.expo.backup` directory is archival and is never part of the build or Metro watch tree.
+
+## Versions
+
+| Item | Version |
+| --- | --- |
+| React Native / React | 0.88.1 / 19.3.0 |
+| Gradle / Android Gradle Plugin | 9.4.1 / 9.x (pinned by the React Native Gradle plugin) |
+| Kotlin | 2.2.0 |
+| compileSdk / targetSdk / minSdk | 37 / 36 / 24 |
+| Build tools | 37.0.0 |
+| NDK | 27.1.12297006 |
+| Native modules | react-native-camera-kit 18.0.1 (patched), react-native-fs 2.20.0 (patched, legacy interop), @react-native-community/netinfo 12.0.1, react-native-svg 15.16.1 with lucide-react-native, react-native-safe-area-context 5.11.1, react-native-url-polyfill 3.0.0 |
 
 ## Run locally
 
-Requirements: Node 22, JDK 17, Android SDK 34 and NDK 26.1.10909125. Set ANDROID_HOME to your installed SDK. Install Android command-line tools and accept the SDK licenses.
+Requirements: Node 22.13 or newer, JDK 17, Android SDK platform 37, build tools 37.0.0 and NDK 27.1.12297006. Set `ANDROID_HOME` to your installed SDK. Install the Android command-line tools and accept the SDK licenses.
 
 ```powershell
 npm ci
@@ -18,49 +30,105 @@ npm start
 npm run android
 ```
 
-The debug keystore is a standard template development key and is ignored by Git. The debug APK requires Metro to display JavaScript. For emulator-to-host local mode, use `10.0.2.2` as the laptop address. Real camera, audio and motion validation requires a physical phone.
+The debug keystore is the standard template development key and is ignored by Git. The debug APK loads JavaScript from Metro (port 8088). Real camera validation requires a physical phone.
 
-The default screen uses secure exam pairing: enter the HTTPS server origin (`https://` is added if omitted; release builds reject `http://`), session ID and one-time pairing code from the console, then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. The credential stays in memory only. Leaving the app, turning off the screen, or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` (2 s cap; a 404 from an older server is ignored) and then discards the credential; the student needs a new code to pair again. The Android permission dialog does not count as leaving the app. Remote microphone and movement sharing are explicitly off.
+On Windows, if the Android SDK path contains a space (for example `C:\Users\First Last\...`), CMake calls `clang++` through its 8.3 short name and clang would link as C. `android/app/cmake/windows-clang-driver.cmake` handles that; nothing to do by hand.
+
+The app has one mode, secure exam pairing: enter the HTTPS server origin (`https://` is added if omitted; release builds reject `http://`), session ID and one-time pairing code from the console (or scan its QR code, or open a `phoneproctor://pair?...` link), then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. The credential stays in memory only. Leaving the app, turning off the screen, or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` (2 s cap; a 404 from an older server is ignored) and then discards the credential; the student needs a new code to pair again. The Android permission dialog does not count as leaving the app. No audio or movement data is collected, and the app requests no microphone permission. The former debug-only local mode (WebSocket frames, WebRTC audio, sensors) has been removed together with its native modules.
+
+The app draws edge to edge (required by targetSdk 36). Screens pad themselves with the real system bar and cutout insets from `react-native-safe-area-context`; the tab bar extends under the navigation bar.
 
 ### Silent capture
 
-Evidence snapshots are taken silently: `patches/react-native-camera-kit+13.0.0.patch` removes camera-kit's `MediaActionSound` shutter click and the viewfinder flash, and makes `capture()` reject instead of hanging when the camera is not bound. Snapshots are taken at uniformly random intervals of 3-7 s (plus processing time), well inside the server's 20 s stale threshold. Capture and image preparation each time out after 8 s and a 60 s watchdog restarts a stalled loop. The consent text tells students that the phone captures images silently at random times and that invigilators can see them.
+Evidence snapshots are taken silently: `patches/react-native-camera-kit+18.0.1.patch` removes camera-kit's `MediaActionSound` shutter click, forces the `shutterPhotoSound` prop off, removes the viewfinder flash, and makes `capture()` reject instead of hanging when the camera is not bound. After any camera-kit upgrade, confirm `grep -r MediaActionSound node_modules/react-native-camera-kit/android` finds nothing. Snapshots are taken at uniformly random intervals of 3-7 s (plus processing time), well inside the server's 20 s stale threshold. Capture and image preparation each time out after 8 s and a 60 s watchdog restarts a stalled loop. The consent text tells students that the phone captures images silently at random times and that invigilators can see them.
 
 Some jurisdictions (for example Japan and South Korea) require camera phones to play an audible shutter sound when taking photos. Review that requirement before distributing the app in such a region; a build for that region may need the `MediaActionSound` hunk restored in the patch.
 
-Debug builds additionally expose local development mode, clearly labeled unencrypted. Its modules (WebRTC, WebSocket frame streaming, sensors) are loaded through `__DEV__`-guarded lazy requires and are absent from the release JavaScript bundle; the `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` permissions live only in `android/app/src/debug/AndroidManifest.xml`. The user must choose microphone sharing, agree to the disclosure, and grant permissions before a local connection starts. There is no automatic scanning or automatic background reconnection.
+## Build types
 
-To create a self-contained APK that opens without Metro:
+| Build type | JavaScript | Debuggable | R8 / resource shrinking | Signing | Screenshots |
+| --- | --- | --- | --- | --- | --- |
+| `debug` | Metro | yes | no | development key | allowed |
+| `preview` | bundled | no | yes | development key (review only) | blocked unless built with `-P reviewScreenshots` |
+| `release` | bundled | no | yes | upload key from the environment; fails without it | blocked (`FLAG_SECURE`) |
+
+### Preview (review) APK
+
+A self-contained APK that opens without Metro, built exactly like release except for the signing key:
 
 ```powershell
 cd android
-.\gradlew.bat assemblePreview '-PreactNativeArchitectures=arm64-v8a,x86_64' --max-workers=2
+.\gradlew.bat assemblePreview --max-workers=2
+# Optional, for UI review screenshots only:
+.\gradlew.bat assemblePreview -P reviewScreenshots
 ```
 
-The result is `android/app/build/outputs/apk/preview/app-preview.apk`. This uses a development signing key and the release JavaScript graph; remote HTTPS pairing is available and local unencrypted mode is disabled. It is a review build, not an app store release.
+The result is `android/app/build/outputs/apk/preview/app-preview.apk`. It is signed with the **development key** so reviewers can install it, and must never be uploaded to a store.
+
+### Release signing
+
+Release builds read the upload key from environment variables or from Gradle properties with the same names in `~/.gradle/gradle.properties` (your user home, never this repository):
+
+| Name | Meaning |
+| --- | --- |
+| `PHONE_PROCTOR_UPLOAD_STORE_FILE` | Absolute path to the upload keystore (`.jks` or `.p12`) |
+| `PHONE_PROCTOR_UPLOAD_STORE_PASSWORD` | Keystore password |
+| `PHONE_PROCTOR_UPLOAD_KEY_ALIAS` | Key alias |
+| `PHONE_PROCTOR_UPLOAD_KEY_PASSWORD` | Key password |
+
+```powershell
+cd android
+.\gradlew.bat bundleRelease    # Play upload (.aab)
+.\gradlew.bat assembleRelease  # signed APK
+```
+
+If any value is missing, or the keystore file does not exist, every release assemble/bundle/package/install task fails before running and names the missing values. (Verified both ways: without the variables `assembleRelease` fails with that message; with a throwaway keystore passed through the environment it produced a minified APK signed by that key, which launched on the 16 KB emulator.) Release never falls back to the debug key. Keystores (`*.jks`, `*.p12`, `*.key`) are git-ignored.
+
+### Application ID
+
+The application ID and Kotlin package are `org.phoneproctor.companion` (the desktop app uses `org.phoneproctor.exam`, the probe `org.phoneproctor.probe`). **This ID is a placeholder: the owner must confirm it before the first Play upload**, because an application ID can never change once published. The launcher name is "Phone Proctor". Version: `versionCode 2`, `versionName 0.2.0`.
+
+## 16 KB page size
+
+Android 15+ devices may use 16 KB memory pages, and Play requires 16 KB support for apps targeting Android 15+. NDK r27+ links with `-z max-page-size=16384` (React Native passes `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`), and AGP 9 stores native libraries uncompressed and 16 KB aligned in the APK.
+
+**Status (0.2.0 preview APK, verified 2026-11-28): compatible.**
+
+- `zipalign -c -P 16 -v 4` (build tools 37.0.0): "Verification successful"; all 60 native libraries report `(OK)`.
+- `llvm-readelf -lW` on every library: all 30 64-bit libraries (`arm64-v8a`, `x86_64`, including Hermes, `libreactnative`, `libappmodules`, ML Kit `libbarhopper_v3`, CameraX and the svg/safe-area codegen libraries) have LOAD alignment `0x4000`. The 32-bit `armeabi-v7a` and `x86` copies are 4 KB aligned, which is expected and allowed: 16 KB pages exist only on 64-bit devices.
+- The preview APK installs, launches, opens deep links and runs the scanner without native-library load errors on the Android 15 `google_apis_ps16k` x86_64 emulator (`getconf PAGE_SIZE` = 16384). This has not yet been run on a physical 16 KB arm64 device.
+
+To re-check a build:
+
+```powershell
+$bt = "$env:ANDROID_HOME\build-tools\37.0.0"
+& "$bt\zipalign.exe" -c -P 16 -v 4 android\app\build\outputs\apk\preview\app-preview.apk
+# ELF LOAD segment alignment of each library (expect Align 0x4000 or larger):
+& "$env:ANDROID_HOME\ndk\27.1.12297006\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe" -lW libexample.so
+```
 
 ## Verification
 
-`npm test` exercises the phone snapshot session (random cadence, capture timeouts and watchdog, unpair on stop, pairing error mapping, address and session ID normalization), connection replacement isolation and privacy cleanup races. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
+`npm test` exercises the phone snapshot session (random cadence, capture timeouts and watchdog, unpair on stop, pairing error mapping, address and session ID normalization), pairing links, privacy cleanup races and theme contrast. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
 
 ## Release gates
 
-This checkout is **not approved for production exams** until deployment and physical-device validation are completed. Authenticated phone snapshots are implemented against the control-plane API. A successful pairing or WebSocket connection must not be treated as proof of durable evidence storage; the UI reports storage only after a server receipt.
+This checkout is **not approved for production exams** until deployment and physical-device validation are completed. Authenticated phone snapshots are implemented against the control-plane API. A successful pairing must not be treated as proof of durable evidence storage; the UI reports storage only after a server receipt.
 
 Required before launch:
 
 - Deploy the HTTPS API with private evidence storage and persistent server secrets; verify phone enrollment, revoked credentials and server-verified media storage on the deployed stack.
-- Upgrade the old React Native runtime/native modules and validate current Android distribution target requirements. Security overrides pin patched XML/image/glob parsers; Metro has a small compatibility patch for the updated image parser. Re-run npm audit when dependencies change.
-- Provision release signing outside the repository. Release signing deliberately does not fall back to the debug key.
-- Complete a physical device test of permission denial, camera/mic failures, sensor absence, bad network, server restart, background/resume, disconnect cleanup and retention of temporary capture files.
+- Confirm the application ID `org.phoneproctor.companion` before the first Play upload.
+- Provision the upload key outside the repository (see Release signing) and enroll in Play App Signing.
+- Complete a physical device test (including a 16 KB page-size device or emulator) of permission denial, camera failures, bad network, server restart, background/resume, disconnect cleanup and retention of temporary capture files.
+- react-native-fs 2.20.0 is unmaintained and runs through React Native's legacy module interop; plan a move to a maintained file-system module.
 - Supply and validate an iOS native project on macOS if iOS distribution is required. This Windows checkout contains no active iOS project.
 
 These gates are explicit because a visual preview is not proof of a safe production deployment.
 
 ## Troubleshooting
 
-- The Android application ID is `com.anonymous.mobileapp`; the launcher name is "Phone Proctor".
 - Metro cannot find a module: `npm start -- --reset-cache`.
-- Gradle resource merge errors after switching branches: `cd android; .\gradlew.bat clean; .\gradlew.bat assembleDebug --max-workers=2`.
+- Gradle errors after switching branches or changing the application ID (for example `package com.anonymous.mobileapp does not exist` in generated autolinking code): delete `android/build/generated/autolinking` and `android/app/build/generated/autolinking`, or run `cd android; .\gradlew.bat clean`, then build again.
 - JavaScript logs from a connected device: `adb logcat *:S ReactNative:V ReactNativeJS:V`.
-- Camera preview stays blank: check Settings > Apps > Phone Proctor > Permissions, and close other apps that hold the camera. Sensors and camera behave differently on emulators; validate on a physical phone.
+- Camera preview stays blank: check Settings > Apps > Phone Proctor > Permissions, and close other apps that hold the camera. Camera behaviour differs on emulators; validate on a physical phone.
