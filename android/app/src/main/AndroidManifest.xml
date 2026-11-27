@@ -26,6 +26,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- Pairing QR codes from the staff console: phoneproctor://pair?v=1&o=...&s=...&c=...
+             The app only pre-fills the pairing form; the student still consents and pairs. -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="phoneproctor" android:host="pair" />
+        </intent-filter>
       </activity>
     </application>
 </manifest>
