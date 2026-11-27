@@ -17,6 +17,7 @@ const light = {
   primarySoft: '#EEF3FE',
   link: '#1F5BD8',
   scrim: '#000000B3',
+  camera: '#000000', // behind live camera surfaces
   onScrim: '#FFFFFF',
   icon: {blue: '#2F6BEA', green: '#1F8A55', purple: '#7C4DDB', orange: '#C25A12', grey: '#6E737C', red: '#C9372C'},
   onIcon: '#FFFFFF',
@@ -43,6 +44,7 @@ const dark = {
   primarySoft: '#1A2740',
   link: '#7AA7FF',
   scrim: '#000000B3',
+  camera: '#000000', // behind live camera surfaces
   onScrim: '#FFFFFF',
   icon: {blue: '#3A74EC', green: '#238A57', purple: '#7E56D8', orange: '#C25A12', grey: '#5F646C', red: '#C9372C'},
   onIcon: '#FFFFFF',
@@ -92,10 +94,3 @@ export function contrastRatio(a, b) {
   return (x + 0.05) / (y + 0.05);
 }
 
-// Legacy flat palette for screens not yet moved to useTheme(); removed once
-// every component reads tokens through the hook.
-export const theme = {
-  background: light.background, surface: light.surface, border: light.border, text: light.text,
-  muted: light.muted, blue: light.primary, blueSoft: light.primarySoft, green: light.status.ok.fg,
-  greenSoft: light.status.ok.bg, amber: light.status.warn.fg, amberSoft: light.status.warn.bg, red: light.status.error.fg,
-};

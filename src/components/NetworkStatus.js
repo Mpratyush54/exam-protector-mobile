@@ -1,11 +1,21 @@
-import React,{useEffect,useState} from 'react';
-import {Text,View,StyleSheet} from 'react-native';
+import React, {useEffect, useState} from 'react';
 import NetInfo from '@react-native-community/netinfo';
 import {Wifi} from 'lucide-react-native';
-import {theme as t} from '../theme';
-export default function NetworkStatus(){
-  const [network,setNetwork]=useState(null);
-  useEffect(()=>NetInfo.addEventListener(setNetwork),[]);
-  return <View style={s.row}><Wifi size={19} color={t.blue}/><Text style={s.label}>Network</Text><Text accessibilityLiveRegion="polite" style={s.value}>{!network?'Checking…':network.isConnected===false?'Offline':network.isConnected===null?'Unknown':network.type==='wifi'?'Wi-Fi connected':network.type==='cellular'?'Mobile data':network.type==='ethernet'?'Ethernet':'Connected'}</Text></View>;
+import {Chip, Row} from './ui';
+import {useTheme} from '../theme';
+
+export function networkSummary(network) {
+  if (!network) return {tone: 'neutral', label: 'Checking…'};
+  if (network.isConnected === false) return {tone: 'error', label: 'Offline'};
+  if (network.isConnected === null) return {tone: 'neutral', label: 'Unknown'};
+  const label = network.type === 'wifi' ? 'Wi-Fi' : network.type === 'cellular' ? 'Mobile data' : network.type === 'ethernet' ? 'Ethernet' : 'Online';
+  return {tone: 'ok', label};
 }
-const s=StyleSheet.create({row:{paddingVertical:14,flexDirection:'row',alignItems:'center',gap:12,borderBottomColor:t.border,borderBottomWidth:1},label:{color:t.text,fontSize:13,flex:1},value:{color:t.muted,fontSize:12}});
+
+export default function NetworkStatus() {
+  const t = useTheme();
+  const [network, setNetwork] = useState(null);
+  useEffect(() => NetInfo.addEventListener(setNetwork), []);
+  const {tone, label} = networkSummary(network);
+  return <Row icon={Wifi} iconColor={t.icon.purple} title="Network" accessibilityLabel={`Network, ${label}`} accessory={<Chip tone={tone} label={label}/>}/>;
+}

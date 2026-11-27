@@ -1,11 +1,15 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Alert, AppState, SafeAreaView, StatusBar, StyleSheet, View, Text, Pressable, ScrollView, PermissionsAndroid, Platform, NativeModules} from 'react-native';
-import {ShieldCheck, Camera, Mic, Activity, CircleStop, ChevronRight} from 'lucide-react-native';
-import ConnectScreen from './src/screens/ConnectScreen';
+import {Alert, AppState, Linking, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
+import {Activity, CircleHelp, QrCode} from 'lucide-react-native';
+import PairScreen from './src/screens/PairScreen';
+import StatusScreen from './src/screens/StatusScreen';
+import HelpScreen from './src/screens/HelpScreen';
+import ScannerScreen from './src/screens/ScannerScreen';
 import CameraStream from './src/components/CameraView';
-import NetworkStatus from './src/components/NetworkStatus';
+import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
-import {theme as t} from './src/theme';
+import {parsePairingUri} from './src/services/pairingUri';
+import {spacing, type, useTheme} from './src/theme';
 
 // Local development mode only. The requires below sit behind __DEV__, which
 // Metro constant-folds to false in release builds, so WebRTC, the WebSocket
@@ -35,8 +39,18 @@ function stopDevModules() {
 
 const LEFT_APP = 'Sharing stopped because you left the app or turned off the screen. Ask your invigilator for a new pairing code to continue.';
 const INITIAL_SNAPSHOT = {state: 'waiting', captureAllowed: false, connection: 'connected'};
-const SNAPSHOT_LABELS = {stored: 'Stored securely', waiting: 'Waiting', unavailable: 'Unavailable', error: 'Camera error', reconnecting: 'Reconnecting…', starting: 'Starting…'};
-const CONNECTION_BADGES = {connected: 'Connected', reconnecting: 'Reconnecting…', error: 'Connection error'};
+const SCAN_PERMISSION = 'Camera access is needed to scan the QR code. Allow camera access for Phone Proctor in Android Settings, or enter the code manually.';
+
+// Development-only status previews for reviewing the Status tab without a
+// server. __DEV__ is constant-folded to false in release, so none of this ships.
+const DEV_PREVIEWS = __DEV__ ? [
+  null,
+  {name: 'Waiting', paired: true, connection: 'connected', exam: 'waiting', snapshot: {state: 'waiting', captureAllowed: false, message: 'Waiting for your invigilator to start the exam. Camera sharing is off.'}},
+  {name: 'Sharing', paired: true, connection: 'connected', exam: 'in_progress', stored: true, snapshot: {state: 'stored', captureAllowed: true}},
+  {name: 'Reconnecting', paired: true, connection: 'reconnecting', exam: 'in_progress', stored: true, snapshot: {state: 'reconnecting', captureAllowed: true, message: 'The exam server cannot be reached. Retrying…'}},
+  {name: 'Paused', paired: true, connection: 'connected', exam: 'paused', stored: true, snapshot: {state: 'waiting', captureAllowed: false, message: 'Your exam is paused. Camera sharing is off.'}},
+  {name: 'Ended', paired: false, exam: 'ended', stored: true, error: 'Your exam session has ended. Camera sharing has stopped.', snapshot: {state: 'waiting', captureAllowed: false}},
+] : [null];
 
 function pairingFailure(e) {
   if (e?.name === 'AbortError') return 'Pairing timed out. Your code may have been used; ask your invigilator for a new code and try again.';
@@ -55,6 +69,14 @@ export default function App() {
   const [sensors, setSensors] = useState({});
   const [mode,setMode]=useState('remote');
   const [snapshot,setSnapshot]=useState(INITIAL_SNAPSHOT);
+  const [exam, setExam] = useState('waiting');
+  const [lastStoredAt, setLastStoredAt] = useState(null);
+  const [tab, setTab] = useState('pair');
+  const [scanning, setScanning] = useState(false);
+  const [prefill, setPrefill] = useState(null);
+  const [manualRequest, setManualRequest] = useState(0);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const t = useTheme();
   const cameraRef = useRef(null);
   const socketRef = useRef(null);
   const credentialRef = useRef(null);
@@ -106,7 +128,7 @@ export default function App() {
     if (!active) return undefined;
     if(mode==='remote'){
       if(!credentialRef.current)return undefined;
-      PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);}},onTerminal:reason=>stop('disconnected',reason)});
+      PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
       return ()=>PhoneSession.stop();
     }
     const {WSFrameService} = dev();
@@ -141,7 +163,7 @@ export default function App() {
       if (attempt !== generation.current) return;
       if(remote){
         apiBaseRef.current=target;
-        setAddress(target);setMode('remote');setAudio(false);setAudioState('off');setSnapshot(INITIAL_SNAPSHOT);setState('connecting');
+        setAddress(target);setMode('remote');setAudio(false);setAudioState('off');setSnapshot(INITIAL_SNAPSHOT);setExam('waiting');setLastStoredAt(null);setState('connecting');
         pairingController.current=new AbortController();
         const timeout=setTimeout(()=>pairingController.current?.abort(),15000);
         let credential;
@@ -194,27 +216,78 @@ export default function App() {
     else setFrameState('unavailable');
   };
   const changeCamera = () => Alert.alert('Change camera view?', remote ? 'Images from the new view will be sent to the exam server, where your invigilator can see them.' : 'The new view will be shared with your exam laptop.', [{text:'Cancel',style:'cancel'},{text:'Change camera',onPress:()=>setCameraType(v=>v==='front'?'back':'front')}]);
-  const snapshotWarning = ['error','unavailable','reconnecting'].includes(snapshot.state);
-  const badgeWarn = connection === 'reconnecting';
-  const badgeError = connection === 'error';
-  return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content" backgroundColor="white"/>
-    {!active ? <ConnectScreen onConnect={connect} state={state} error={error} onCancel={()=>stop('idle')}/> : <>
-      <View style={s.header}><View style={s.brand}><View style={s.mark}><ShieldCheck size={19} color="white"/></View><Text style={s.brandText}>Phone Proctor</Text></View><View accessibilityLiveRegion="polite" style={[s.badge,badgeWarn&&s.badgeWarn,badgeError&&s.badgeError]}><View style={[s.dot,badgeWarn&&s.dotWarn,badgeError&&s.dotError]}/><Text style={[s.badgeText,badgeWarn&&s.badgeTextWarn,badgeError&&s.badgeTextError]}>{CONNECTION_BADGES[connection]||'Connected'}</Text></View></View>
-      <ScrollView contentContainerStyle={s.content}>
-        <Text style={s.eyebrow}>YOUR EXAM SESSION</Text><Text style={s.title}>{remote?'Your phone is paired.':"You're connected."}</Text><Text style={s.description}>{remote?'Keep this app open with the screen on and your phone in the position agreed with your invigilator. Leaving the app or turning off the screen ends sharing.':'Keep this screen open and your phone in the position agreed with your invigilator.'}</Text>
-        {remote&&!!snapshot.message&&<View accessibilityLiveRegion="polite" style={s.notice}><Text style={s.noticeText}>{snapshot.message}</Text></View>}
-        {!!error&&<View accessibilityRole="alert" style={s.notice}><Text style={s.noticeText}>{error}</Text></View>}
-        <View style={s.preview}>{!remote||snapshot.captureAllowed?<CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/>:<View style={s.waitingPreview}><ShieldCheck size={32} color={t.muted}/><Text style={s.waitingText}>Camera sharing is off</Text></View>}<View style={s.previewLabel}><Text style={s.previewText}>{cameraType==='front'?'Front camera · room view':'Rear camera · desk view'}</Text></View></View>
-        <Pressable accessibilityRole="button" onPress={changeCamera} style={s.cameraChange}><Camera size={17} color={t.muted}/><Text style={s.cameraChangeText}>Change camera view</Text><ChevronRight size={16} color={t.muted}/></Pressable>
-        <Text style={s.sectionLabel}>SHARING STATUS</Text>
-        <View style={s.statusRow}><Camera size={19} color={t.blue}/><Text style={s.statusLabel}>{remote?'Camera snapshots':'Camera frames'}</Text><Text style={[s.statusValue,(remote?snapshotWarning:frameState==='unavailable')&&s.warning]}>{remote?(SNAPSHOT_LABELS[snapshot.state]||'Starting…'):frameState==='live'?'Sending':frameState==='unavailable'?'Unavailable':'Starting…'}</Text></View>
-        {!remote&&<View style={s.statusRow}><Mic size={19} color={t.blue}/><Text style={s.statusLabel}>Microphone</Text><Text style={s.statusValue}>{audioState==='live'?'Live':audioState==='connecting'?'Connecting…':audioState==='unavailable'?'Unavailable':'Off'}</Text></View>}
-        <View style={s.statusRow}><Activity size={19} color={t.blue}/><Text style={s.statusLabel}>Movement data</Text><Text style={s.statusValue}>{remote?'Off':sensors.accelerometer==='live'&&sensors.gyroscope==='live'?'Sending':Object.values(sensors).includes('unavailable')?'Partly unavailable':'Starting…'}</Text></View>
-        <NetworkStatus/>
-        <Text style={s.address} numberOfLines={2}>{address}</Text>
-        <Pressable accessibilityRole="button" style={s.stop} onPress={()=>Alert.alert('Stop sharing?', remote?'Camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.':'Your camera, microphone and movement sharing will stop. Your exam laptop will see the disconnection.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected',remote?'Sharing stopped. Ask your invigilator for a new pairing code to pair again.':'Sharing stopped. You can connect again when you are ready.')}])}><CircleStop size={18} color={t.red}/><Text style={s.stopText}>Stop sharing</Text></Pressable>
-      </ScrollView>
-    </>}
-  </SafeAreaView>;
+  // Pairing links (QR code scanned in-app, or phoneproctor://pair opened by the
+  // camera app) only fill the form; the student still reviews, consents and pairs.
+  function applyPairingUri(text) {
+    if (['connected','connecting','permissions'].includes(currentState.current)) return;
+    const parsed = parsePairingUri(text, {development: __DEV__});
+    setScanning(false); setTab('pair');
+    if (!parsed.ok) { setError(parsed.error); return; }
+    setError(''); setPrefill({...parsed, key: Date.now()});
+  }
+  const applyRef = useRef(applyPairingUri);
+  applyRef.current = applyPairingUri;
+  useEffect(() => {
+    Linking.getInitialURL().then(url => { if (url && mounted.current) applyRef.current(url); }).catch(() => {});
+    const sub = Linking.addEventListener('url', ({url}) => applyRef.current(url));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => { if (state === 'connected') { setTab('status'); setPreviewIndex(0); } }, [state]);
+
+  async function openScanner() {
+    if (Platform.OS === 'android') {
+      try {
+        if (!(await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA))) {
+          permissionFlow.current = true;
+          let result;
+          try { result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA); } finally { permissionFlow.current = false; }
+          if (result !== PermissionsAndroid.RESULTS.GRANTED) { setError(SCAN_PERMISSION); return; }
+        }
+      } catch (_) { setError(SCAN_PERMISSION); return; }
+    }
+    if (!mounted.current) return;
+    setError(''); setScanning(true);
+  }
+  const confirmStop = () => Alert.alert('Stop sharing?', remote?'Camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.':'Your camera, microphone and movement sharing will stop. Your exam laptop will see the disconnection.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected',remote?'Sharing stopped. Ask your invigilator for a new pairing code to pair again.':'Sharing stopped. You can connect again when you are ready.')}]);
+
+  const devPreview = __DEV__ && !active ? DEV_PREVIEWS[previewIndex] : null;
+  const statusProps = devPreview ? {
+    paired: devPreview.paired, remote: true, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam,
+    lastStoredAt: devPreview.stored ? new Date(2026, 10, 28, 14, 32, 5) : null, error: devPreview.error || '', address: devPreview.paired ? 'https://exam.example.edu' : '',
+    preview: <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
+    onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
+  } : {
+    paired: active, remote, snapshot, connection, exam, lastStoredAt, error, address,
+    preview: active && (!remote || snapshot.captureAllowed) ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
+    onStop: confirmStop, onChangeCamera: changeCamera, frameState, audioState, sensors,
+  };
+  const needsAttention = active && (connection !== 'connected' || (remote && ['error','unavailable','reconnecting'].includes(snapshot.state)) || (!remote && frameState === 'unavailable'));
+  const tabs = [
+    {key: 'pair', label: 'Pair', icon: QrCode},
+    {key: 'status', label: 'Status', icon: Activity, dot: needsAttention && tab !== 'status'},
+    {key: 'help', label: 'Help', icon: CircleHelp},
+  ];
+  const devToggle = __DEV__ && !active ? <Button variant="ghost" style={{marginTop: spacing.xl}} label={`Preview status: ${DEV_PREVIEWS[previewIndex]?.name || 'Live'} (development only)`} onPress={() => setPreviewIndex(i => (i + 1) % DEV_PREVIEWS.length)}/> : null;
+  const hidden = {importantForAccessibility: 'no-hide-descendants', accessibilityElementsHidden: true};
+  const shown = key => tab === key && !scanning;
+
+  // The Status tab stays mounted and laid out underneath the other tabs so the
+  // camera preview (and the capture it backs) keeps running on any tab.
+  return <View style={[s.root, {backgroundColor: t.background}]}>
+    <StatusBar barStyle={t.scheme === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={t.background} translucent={false}/>
+    <View style={s.body}>
+      <View style={s.fill} {...(shown('status') ? {} : hidden)}>
+        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle}/>
+      </View>
+      <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
+        <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>
+      </View>
+      <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'help' && s.gone]} {...(shown('help') ? {} : hidden)}>
+        <HelpScreen/>
+      </View>
+    </View>
+    {!scanning && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
+    {scanning && <View style={StyleSheet.absoluteFill}><ScannerScreen onResult={parsed => { setScanning(false); setTab('pair'); setError(''); setPrefill({...parsed, key: Date.now()}); }} onCancel={() => setScanning(false)} onManual={() => { setScanning(false); setTab('pair'); setManualRequest(Date.now()); }}/></View>}
+  </View>;
 }
-const s=StyleSheet.create({safe:{flex:1,backgroundColor:t.background},header:{paddingHorizontal:24,paddingVertical:19,borderBottomWidth:1,borderColor:t.border,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},brand:{flexDirection:'row',alignItems:'center',gap:9},mark:{backgroundColor:t.text,width:30,height:30,borderRadius:8,alignItems:'center',justifyContent:'center'},brandText:{color:t.text,fontSize:16,fontWeight:'600',letterSpacing:-.4},badge:{flexDirection:'row',alignItems:'center',gap:5,backgroundColor:t.greenSoft,paddingHorizontal:8,paddingVertical:5,borderRadius:5},badgeWarn:{backgroundColor:t.amberSoft},badgeError:{backgroundColor:'#FFF1F1'},dot:{width:5,height:5,borderRadius:3,backgroundColor:t.green},dotWarn:{backgroundColor:t.amber},dotError:{backgroundColor:t.red},badgeText:{fontSize:10,color:t.green},badgeTextWarn:{color:t.amber},badgeTextError:{color:t.red},content:{padding:24,maxWidth:620,width:'100%',alignSelf:'center'},eyebrow:{fontSize:10,letterSpacing:1.5,color:t.muted,marginTop:12,marginBottom:15},title:{fontSize:30,fontWeight:'600',letterSpacing:-1,color:t.text},description:{fontSize:14,lineHeight:22,color:t.muted,marginTop:12,marginBottom:25},preview:{height:240,borderRadius:12,overflow:'hidden',backgroundColor:'#F1F2F4'},waitingPreview:{flex:1,alignItems:'center',justifyContent:'center',gap:12},waitingText:{fontSize:13,color:t.muted},previewLabel:{position:'absolute',left:12,bottom:12,backgroundColor:'rgba(0,0,0,.65)',borderRadius:5,padding:7},previewText:{color:'white',fontSize:11},cameraChange:{paddingVertical:17,flexDirection:'row',alignItems:'center',gap:9,borderBottomColor:t.border,borderBottomWidth:1},cameraChangeText:{fontSize:13,color:t.text,flex:1},sectionLabel:{fontSize:10,letterSpacing:1.5,color:t.muted,marginTop:27,marginBottom:12},statusRow:{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:14,borderBottomWidth:1,borderColor:t.border},statusLabel:{fontSize:13,color:t.text,flex:1},statusValue:{fontSize:12,color:t.muted},warning:{color:t.amber},address:{fontSize:11,color:t.muted,marginTop:20,textAlign:'center'},stop:{borderColor:t.border,borderWidth:1,padding:15,borderRadius:8,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:9,marginTop:22,marginBottom:12},stopText:{fontSize:13,color:t.red,fontWeight:'500'},notice:{backgroundColor:t.amberSoft,padding:13,borderRadius:8,marginBottom:16},noticeText:{fontSize:12,color:t.amber,lineHeight:19}});
+const s=StyleSheet.create({root:{flex:1},body:{flex:1},fill:{flex:1},gone:{display:'none'},devCamera:{flex:1,alignItems:'center',justifyContent:'center'}});
