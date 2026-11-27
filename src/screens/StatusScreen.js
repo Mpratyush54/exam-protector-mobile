@@ -1,8 +1,9 @@
 import React from 'react';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
-import {Camera, CameraOff, Clock, CloudCheck, GraduationCap, RefreshCw, Server, Video} from 'lucide-react-native';
+import {Armchair, Camera, CameraOff, Clock, CloudCheck, Ear, GraduationCap, Link2, RefreshCw, RotateCw, Server, SquareDashed, Video} from 'lucide-react-native';
 import NetworkStatus from '../components/NetworkStatus';
 import {Button, Chip, LargeTitle, Notice, Row, Section} from '../components/ui';
+import {STEP_TITLES, canStart, stepChip, stepMessage} from '../services/PrecheckSession';
 import {radii, spacing, type, useTheme} from '../theme';
 
 export const CAMERA_CHIPS = {
@@ -31,12 +32,38 @@ function chipRow(t, {icon, color, title, chip, label}) {
   return <Row icon={icon} iconColor={color} title={title} accessibilityLabel={`${label || title}, ${text}`} accessory={<Chip tone={tone} label={text}/>}/>;
 }
 
-function headline({paired, exam, snapshot, connection, live}) {
+const CHECK_ICONS = {pair_phone: Link2, room_scan: RotateCw, desk_sweep: Armchair, ear_check: Ear, placement: SquareDashed};
+const CHECK_COLORS = {pair_phone: 'green', room_scan: 'blue', desk_sweep: 'orange', ear_check: 'purple', placement: 'red'};
+
+/** "Before the exam": the phone's pre-exam checks, shown while the exam has not started. */
+export function ChecksSection({checks, onOpenCheck}) {
+  const t = useTheme();
+  if (!checks || checks.supported !== true || !checks.steps.length) return null;
+  const footer = checks.ready ? 'All checks are done. Your invigilator starts the exam.'
+    : 'Checks are recorded. Your invigilator sees the results and may ask you to redo one.';
+  return <Section title="Before the exam" collapsible={false} footer={footer}>
+    {checks.steps.map(step => {
+      const [tone, label] = step.step === 'pair_phone' && step.state !== 'passed' ? ['info', 'Automatic'] : stepChip(step);
+      const title = STEP_TITLES[step.step] || step.step;
+      const notice = checks.notices?.[step.step] || '';
+      const detail = step.step === 'pair_phone' ? 'Done automatically when live video works.' : stepMessage(step, notice) || (canStart(step) ? 'Tap to start' : '');
+      const openable = step.step !== 'pair_phone' && !!onOpenCheck;
+      return <Row key={step.step} multiline={!!detail} icon={CHECK_ICONS[step.step] || SquareDashed} iconColor={t.icon[CHECK_COLORS[step.step] || 'grey']}
+        title={title} detail={detail} accessory={<Chip tone={tone} label={label}/>} chevron={openable}
+        onPress={openable ? () => onOpenCheck(step.step) : undefined}
+        accessibilityLabel={`${title}, ${label}${detail ? `. ${detail}` : ''}`} accessibilityHint={openable ? 'Opens the guided check' : undefined}/>;
+    })}
+    {!!checks.error && <Notice tone="warn">{checks.error}</Notice>}
+  </Section>;
+}
+
+function headline({paired, exam, snapshot, connection, live, checksPending}) {
   if (!paired) return exam === 'ended' ? ['Exam ended', 'Sharing has stopped. You can close the app.'] : ['Not paired', 'Pair this phone from the Pair tab to start sharing.'];
   if (connection === 'error' || snapshot.state === 'error') return ['Needs attention', 'Sharing is having trouble. It keeps retrying; if this continues, tell your invigilator.'];
   if (connection === 'reconnecting' || snapshot.state === 'reconnecting') return ['Reconnecting', 'The exam server cannot be reached right now. Keep this app open; sharing retries automatically.'];
   if (exam === 'paused') return ['Exam paused', 'Camera sharing is off until your invigilator resumes the exam.'];
   if (exam === 'in_progress' && live) return ['Sharing live video', 'Invigilators can see this phone’s camera live. Keep this app open with the screen on; leaving the app or turning off the screen ends sharing.'];
+  if (exam === 'waiting' && checksPending) return ['Before your exam', 'Do the checks below. Keep this app open with the screen on.'];
   if (exam === 'in_progress') return ['Sharing', 'Keep this app open with the screen on. Leaving the app or turning off the screen ends sharing.'];
   return ['Waiting for exam', 'Keep this app open with the screen on. Sharing starts when your invigilator starts the exam.'];
 }
@@ -44,9 +71,10 @@ function headline({paired, exam, snapshot, connection, live}) {
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onChangeCamera, onStop,
-    address, devPreview, onGoToPair, media} = props;
+    address, devPreview, onGoToPair, media, checks, onOpenCheck} = props;
   const live = paired && media?.mode === 'live';
-  const [title, subtitle] = headline({paired, exam, snapshot, connection, live});
+  const showChecks = paired && exam === 'waiting' && checks?.supported === true && checks.steps.length > 0;
+  const [title, subtitle] = headline({paired, exam, snapshot, connection, live, checksPending: showChecks && !checks.ready});
   const cameraChip = !paired ? ['neutral', 'Off'] : live ? liveChip(media) : !snapshot.captureAllowed && snapshot.state === 'waiting' ? CAMERA_CHIPS.waiting : CAMERA_CHIPS[snapshot.state] || CAMERA_CHIPS.starting;
   const receipt = !paired ? ['neutral', 'None'] : snapshot.state === 'stored' ? ['ok', 'Received'] : snapshot.state === 'unavailable' ? ['warn', 'Not confirmed'] : lastStoredAt ? ['ok', 'Received'] : ['neutral', 'None yet'];
   return <ScrollView contentContainerStyle={s.content}>
@@ -54,6 +82,7 @@ export default function StatusScreen(props) {
     {paired && !!snapshot.message && <Notice tone={snapshot.state === 'error' ? 'error' : 'warn'}>{snapshot.message}</Notice>}
     {!!error && <Notice tone={paired ? 'warn' : exam === 'ended' ? 'neutral' : 'error'} role="alert">{error}</Notice>}
     {!paired && exam !== 'ended' && <Button style={{marginTop: spacing.lg}} variant="secondary" label="Go to Pair" onPress={onGoToPair}/>}
+    {showChecks && <ChecksSection checks={checks} onOpenCheck={onOpenCheck}/>}
 
     <Section title="Sharing">
       {chipRow(t, {icon: Camera, color: t.icon.blue, title: 'Camera', chip: cameraChip})}

@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, AppState, Linking, NativeEventEmitter, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
 import {Activity, CircleHelp, QrCode} from 'lucide-react-native';
 import PairScreen from './src/screens/PairScreen';
@@ -11,6 +11,8 @@ import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-contex
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
 import {MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
+import {CHECKS_IDLE, PrecheckSession} from './src/services/PrecheckSession';
+import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
 import {spacing, type, useTheme} from './src/theme';
 
@@ -72,8 +74,14 @@ function PhoneProctor() {
   const [previewIndex, setPreviewIndex] = useState(0);
   const [media, setMedia] = useState(MEDIA_OFF);
   const [selfTest, setSelfTest] = useState(null);
+  const [checks, setChecks] = useState(CHECKS_IDLE);
+  const [openCheck, setOpenCheck] = useState(null);
   const mediaRef = useRef(null);
   if (!mediaRef.current) mediaRef.current = createMediaSession();
+  const precheckRef = useRef(null);
+  if (!precheckRef.current) precheckRef.current = new PrecheckSession({fetch: (...args) => fetch(...args)});
+  // True while a pre-exam check is on screen: its live video must keep running in READY.
+  const checkOpenRef = useRef(false);
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const cameraRef = useRef(null);
@@ -94,11 +102,13 @@ function PhoneProctor() {
     credentialRef.current = null;
     pairingController.current?.abort();
     PhoneSession.stop();
+    precheckRef.current.stop();
+    checkOpenRef.current = false;
     mediaRef.current.stop('stopped');
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
-    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); }
+    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); }
   }
   async function leaveIfBackgrounded() {
     // camera-kit requests the camera permission itself if it is missing when
@@ -111,6 +121,7 @@ function PhoneProctor() {
   useEffect(() => {
     mounted.current = true; // also after a Fast Refresh re-runs this effect
     mediaRef.current.onChange = next => { if (mounted.current) setMedia(next); };
+    precheckRef.current.onChange = next => { if (mounted.current) setChecks(next); };
     const sub = AppState.addEventListener('change', next => {
       // Permission dialogs move the activity to the background; they are part
       // of pairing, not the student leaving. Only a real background after
@@ -123,9 +134,32 @@ function PhoneProctor() {
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
-    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current});
     return ()=>PhoneSession.stop();
   }, [active]);
+
+  // Pre-exam checks: polled while paired and the exam has not started.
+  useEffect(() => {
+    if (active && exam === 'waiting' && credentialRef.current) precheckRef.current.watch({apiBase: apiBaseRef.current, credential: credentialRef.current});
+    else { precheckRef.current.stop(); setOpenCheck(null); }
+  }, [active, exam]);
+
+  // Opening a check starts live video (the server issues media tokens in READY);
+  // closing it stops live video again until the exam starts.
+  function openPrecheck(step) {
+    if (!active || !credentialRef.current) return;
+    checkOpenRef.current = true;
+    mediaRef.current.ensure({apiBase: apiBaseRef.current, credential: credentialRef.current});
+    setOpenCheck(step);
+  }
+  const closePrecheck = useCallback(() => {
+    checkOpenRef.current = false;
+    setOpenCheck(null);
+  }, []);
+  useEffect(() => {
+    if (openCheck || exam === 'in_progress' || !active) return;
+    mediaRef.current.stop('not_capturing');
+  }, [openCheck, exam, active]);
 
   async function connect(value, options) {
     stop('permissions');
@@ -226,7 +260,7 @@ function PhoneProctor() {
     <Button variant="ghost" label="Media self-test (development only)" onPress={() => openSelfTest(SELF_TEST_LINK)}/>
   </> : null;
   const hidden = {importantForAccessibility: 'no-hide-descendants', accessibilityElementsHidden: true};
-  const shown = key => tab === key && !scanning;
+  const shown = key => tab === key && !scanning && !openCheck;
 
   // The Status tab stays mounted and laid out underneath the other tabs so the
   // camera preview (and the capture it backs) keeps running on any tab.
@@ -237,7 +271,7 @@ function PhoneProctor() {
     <View style={{height: insets.top}}/>
     <View style={[s.body, {marginLeft: insets.left, marginRight: insets.right}]}>
       <View style={s.fill} {...(shown('status') ? {} : hidden)}>
-        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle} onGoToPair={() => setTab('pair')}/>
+        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} onOpenCheck={openPrecheck}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
         <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>
@@ -246,7 +280,11 @@ function PhoneProctor() {
         <HelpScreen/>
       </View>
     </View>
-    {!scanning && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
+    {!scanning && !openCheck && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
+    {openCheck && active && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}]}>
+      <PrecheckScreen stepName={openCheck} step={checks.steps.find(x => x.step === openCheck) || null} notice={checks.notices?.[openCheck] || ''}
+        media={media} precheck={precheckRef.current} onClose={closePrecheck} insets={insets}/>
+    </View>}
     {__DEV__ && selfTest && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background, paddingTop: insets.top}]}><MediaSelfTest key={selfTest.key} initialUrl={selfTest.url} initialToken={selfTest.token} onClose={() => setSelfTest(null)}/></View>}
     {scanning && <View style={StyleSheet.absoluteFill}><ScannerScreen onResult={parsed => { setScanning(false); setTab('pair'); setError(''); setPrefill({...parsed, key: Date.now()}); }} onCancel={() => setScanning(false)} onManual={() => { setScanning(false); setTab('pair'); setManualRequest(Date.now()); }}/></View>}
   </View>;
