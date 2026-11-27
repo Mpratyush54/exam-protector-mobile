@@ -129,7 +129,8 @@ export class PhoneSession {
     this.stop();
     // media: optional PhoneMediaSession. When it owns the camera (live video), the
     // loop keeps polling phone-status but takes no snapshots.
-    const {apiBase, credential, cameraRef, onStatus, onTerminal, media} = options;
+    // keepMedia: optional () => boolean, true while a pre-exam check is on screen.
+    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia} = options;
     this.onCleanupFailure = onTerminal;
     if (this.cleanupFailed) { onTerminal(CLEANUP_FAILED); return; }
     const generation = this.generation;
@@ -194,8 +195,10 @@ export class PhoneSession {
             : status.laptop_ready === false ? 'Waiting for your laptop to reconnect and pass its camera checks.'
             : 'Waiting for your invigilator to start the exam. Camera sharing is off.';
           captureAllowed = false;
-          media?.stop(exam === 'paused' ? 'paused' : 'not_capturing');
-          report({state: 'waiting', message});
+          // A pre-exam check on screen keeps its live video (the server issues
+          // media tokens in READY); otherwise live video stops before the exam.
+          if (exam === 'waiting' && keepMedia?.()) report({state: 'waiting', message: 'Pre-exam check in progress. Live video is on while you do it.'});
+          else { media?.stop(exam === 'paused' ? 'paused' : 'not_capturing'); report({state: 'waiting', message}); }
           return;
         }
         captureAllowed = true;

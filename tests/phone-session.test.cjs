@@ -260,3 +260,25 @@ test('exam state is derived from the server status and reported with each status
   assert.equal(statuses.at(-1).state, 'waiting');
   service.stop();
 });
+
+test('before the exam, live video stays on only while a pre-exam check asks for it', async () => {
+  const run = async keep => {
+    const statuses = [];
+    const media = {stops: 0, stop() { this.stops++; }, ensure: () => assert.fail('READY must not start media from the loop')};
+    const m = load({fetch: async () => json(200, {desired: 'READY', observed: 'READY', may_capture: false, camera_enabled: true})});
+    const service = new m.PhoneSession();
+    service.start({apiBase: 'https://exams.example', credential, cameraRef: {current: null}, media, keepMedia: () => keep,
+      onStatus: s => statuses.push(s), onTerminal: () => assert.fail('must stay paired')});
+    await m.clock.fireLoop(m);
+    await flush();
+    service.stop();
+    return {stops: media.stops, last: statuses.at(-1)};
+  };
+  const kept = await run(true);
+  assert.equal(kept.stops, 0);
+  assert.equal(kept.last.captureAllowed, false);
+  assert.match(kept.last.message, /Pre-exam check in progress/);
+  const dropped = await run(false);
+  assert.equal(dropped.stops, 1);
+  assert.match(dropped.last.message, /Waiting for your invigilator/);
+});
