@@ -5,7 +5,18 @@
 // contract implementation (see Phone-Proctor server/src/media.ts and evidence.ts).
 //   node mock-exam-server.mjs [port=27870] [livekitUrl=ws://10.0.2.2:27880] [mode=livekit|preview]
 // mode=preview answers media/token with 409, so the app falls back to snapshots.
+//
+// Pre-exam checks (contract v1, phone endpoints only) with scripted verdicts:
+//   GET  /api/v1/sessions/:id/checks, POST .../checks/:step/start, POST .../checks/:step/complete
+// The session starts in READY (env STATE=IN_EXAM for the old behaviour). After a
+// complete, the step is "submitted" for VERDICT_DELAY_MS (default 2500) and then gets
+// the next scripted verdict. Script via env VERDICTS, e.g.
+//   VERDICTS="room_scan=pass;desk_sweep=review;ear_check=review;placement=fail,pass"
+// (that is the default). Helpers: /mock/state?state=IN_EXAM, /mock/redo?step=desk_sweep,
+// /mock/checks (dump). Placement stills are written to STILLS_DIR (default artifacts/mock-stills).
 import {createServer} from 'node:http';
+import {mkdirSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {createHmac, randomBytes, randomUUID} from 'node:crypto';
 
 const port = Number(process.argv[2] || 27870);
@@ -14,7 +25,28 @@ const mode = process.argv[4] || 'livekit';
 const session = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
 const device = randomUUID();
 const secret = randomBytes(16).toString('hex');
-let state = 'IN_EXAM';
+let state = process.env.STATE || 'READY';
+const verdictDelay = Number(process.env.VERDICT_DELAY_MS || 2500);
+const stillsDir = process.env.STILLS_DIR || 'artifacts/mock-stills';
+const script = {};
+for (const part of (process.env.VERDICTS || 'room_scan=pass;desk_sweep=review;ear_check=review;placement=fail,pass').split(';')) {
+  const [step, list] = part.split('=');
+  if (step && list) script[step.trim()] = list.split(',').map(v => v.trim());
+}
+const REASONS = {pass: '', review: 'Sent to your invigilator for review.', fail: 'The laptop screen code was not visible. Move the phone so the laptop screen is in view.'};
+const PHONE = ['pair_phone', 'room_scan', 'desk_sweep', 'ear_check', 'placement'];
+const checks = Object.fromEntries(PHONE.map(step => [step, {step, required: true, state: 'pending', attempt: 1, performed_on: 'phone', instructions: '', message: ''}]));
+checks.id_face = {step: 'id_face', required: true, state: 'passed', attempt: 1, performed_on: 'laptop', instructions: '', message: ''};
+const ready = () => Object.values(checks).every(c => !c.required || c.state === 'passed');
+const readBody = req => new Promise(resolve => { let data = ''; req.on('data', c => { data += c; }); req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (_) { resolve(null); } }); });
+function verdict(step) {
+  const c = checks[step];
+  const list = script[step] || ['pass'];
+  const v = list[Math.min(c.attempt - 1, list.length - 1)];
+  c.state = v === 'pass' ? 'passed' : v === 'fail' ? 'failed' : 'needs_review';
+  c.message = REASONS[v] || '';
+  console.log(new Date().toISOString(), 'verdict', step, 'attempt', c.attempt, '->', c.state);
+}
 const b64 = v => Buffer.from(JSON.stringify(v)).toString('base64url');
 function token() {
   const now = Math.floor(Date.now() / 1000);
@@ -30,9 +62,48 @@ createServer((req, res) => {
   console.log(new Date().toISOString(), req.method, path);
   if (path === `/api/v1/sessions/${session}/phone-pair`) return send(res, 200, {session_id: session, kind: 'phone', can_register_agent: false, device_credential_id: device, refresh_token: secret});
   if (path === '/mock/state') { state = new URL(req.url, 'http://x').searchParams.get('state') || state; return send(res, 200, {state}); }
+  if (path === '/mock/checks') return send(res, 200, {steps: Object.values(checks), ready: ready()});
+  if (path === '/mock/redo') {
+    const step = new URL(req.url, 'http://x').searchParams.get('step');
+    if (!checks[step]) return send(res, 404, {error: 'unknown step'});
+    Object.assign(checks[step], {state: 'pending', attempt: checks[step].attempt + 1, message: 'Please do this check again more slowly.'});
+    return send(res, 200, checks[step]);
+  }
   if (!authorized) return send(res, 401, {error: 'invalid device credential'});
   if (path.endsWith('/phone-status')) return send(res, 200, {desired: state, observed: state, camera_enabled: true, may_capture: state === 'IN_EXAM', storage_configured: true, laptop_ready: true});
-  if (path.endsWith('/media/token')) return mode === 'livekit' && state === 'IN_EXAM' ? send(res, 200, {url: livekitUrl, room: 'exam-test', identity: `${session}:${device}:phone`, sources: ['camera'], ...token()}) : send(res, 409, {error: 'live media not allowed'});
+  const check = /\/checks\/([a-z_]+)\/(start|complete)$/.exec(path);
+  if (path.endsWith('/checks') && req.method === 'GET') return send(res, 200, {steps: Object.values(checks), ready: ready()});
+  if (check && req.method === 'POST') {
+    const [, step, action] = check;
+    const c = checks[step];
+    if (!c) return send(res, 404, {error: 'unknown step'});
+    if (c.performed_on !== 'phone' || step === 'pair_phone') return send(res, 403, {error: 'This step is not performed on the phone.'});
+    if (state !== 'READY') return send(res, 409, {error: 'Checks can only run before the exam starts.'});
+    if (action === 'start') {
+      if (c.state === 'failed' && c.attempt < 3) { c.attempt++; c.state = 'pending'; }
+      if (!['pending', 'in_progress'].includes(c.state)) return send(res, 409, {error: `This check is ${c.state.replace('_', ' ')}.`});
+      c.state = 'in_progress'; c.message = ''; c.startedAt = new Date().toISOString();
+      return send(res, 200, {step, state: c.state, started_at: c.startedAt});
+    }
+    if (c.state !== 'in_progress') return send(res, 409, {error: 'Start this check first.'});
+    return readBody(req).then(body => {
+      if (!body) return send(res, 400, {error: 'invalid JSON'});
+      if (step === 'placement' && body.still_base64) {
+        const jpeg = Buffer.from(body.still_base64, 'base64');
+        if (jpeg.length > 300000) return send(res, 413, {error: 'still too large'});
+        mkdirSync(stillsDir, {recursive: true});
+        const file = join(stillsDir, `placement-${c.attempt}-${Date.now()}.jpg`);
+        writeFileSync(file, jpeg);
+        console.log(new Date().toISOString(), 'still', file, jpeg.length, 'bytes', jpeg[0] === 0xff && jpeg[1] === 0xd8 ? 'JPEG' : 'NOT JPEG');
+      }
+      console.log(new Date().toISOString(), 'complete', step, 'window', c.startedAt, '->', new Date().toISOString(), 'still', !!body.still_base64);
+      c.state = 'submitted';
+      setTimeout(() => verdict(step), verdictDelay);
+      return send(res, 200, {step, state: c.state});
+    });
+  }
+  if (path.endsWith('/media/token') && mode === 'livekit' && ['READY', 'IN_EXAM'].includes(state)) { checks.pair_phone.state = 'passed'; }
+  if (path.endsWith('/media/token')) return mode === 'livekit' && ['READY', 'IN_EXAM'].includes(state) ? send(res, 200, {url: livekitUrl, room: 'exam-test', identity: `${session}:${device}:phone`, sources: ['camera'], ...token()}) : send(res, 409, {error: 'live media not allowed'});
   if (path.endsWith('/phone-unpair')) { res.writeHead(204); return res.end(); }
   if (path.endsWith('/phone-snapshots')) return send(res, 201, {stored: true, asset_id: randomUUID(), received_at: new Date().toISOString()});
   send(res, 404, {error: 'not found'});

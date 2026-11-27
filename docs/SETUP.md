@@ -78,6 +78,8 @@ python tools/media-self-test/subscribe.py ws://127.0.0.1:27880 "$(node tools/med
 
 `tools/media-self-test/mock-exam-server.mjs` stands in for the phone endpoints so the full
 pair -> Status -> live video flow runs on an emulator (`preview` mode answers 409).
+It also implements the phone side of the pre-exam checks contract (session starts in READY;
+scripted verdicts via `VERDICTS`, `/mock/redo?step=...` for a staff redo, `/mock/state?state=IN_EXAM`).
 
 ## Build types
 
