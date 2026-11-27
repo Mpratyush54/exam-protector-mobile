@@ -44,6 +44,41 @@ Evidence snapshots are taken silently: `patches/react-native-camera-kit+18.0.1.p
 
 Some jurisdictions (for example Japan and South Korea) require camera phones to play an audible shutter sound when taking photos. Review that requirement before distributing the app in such a region; a build for that region may need the `MediaActionSound` hunk restored in the patch.
 
+### Live video (PhoneMedia)
+
+When the exam policy sets `media_transport: "livekit"`, the app asks the server for a
+publish-only token (`POST /api/v1/sessions/{id}/media/token`) once the exam is running and
+streams the cameras with the native `PhoneMedia` module (LiveKit Android SDK 2.30.0 +
+CameraX 1.4.2). A 409/503 reply, a network error or a native failure keeps the HTTPS
+snapshot loop; live video is retried after 60 s. The token is refreshed 2 minutes before
+expiry. Pause, end, revocation, Stop sharing and leaving the app stop it like snapshots.
+
+- Tracks: `phone-back` (1280x720, 15 fps, simulcast with a 360p layer) and `phone-front`
+  (640x480). With a concurrent front+back camera pair both stream all the time (`dual`).
+  Otherwise both tracks are published once and the front track is muted except during
+  3-5 s views every 45-120 s (`back-only-switching`); the back track is muted during a view.
+  Tracks are never unpublished mid-exam because the server reports any camera
+  `track_unpublished` as `STREAM_LOST`; track names cannot change and the phone token
+  cannot update metadata.
+- A camera-type foreground service (with a silent "Live video is on" notification) runs
+  only while publishing; publishing stops as soon as the activity stops. Play Console
+  requires a foreground service type declaration for `camera`.
+- No audio: LiveKit's audio handling is replaced by `NoAudioHandler`; RECORD_AUDIO,
+  MODIFY_AUDIO_SETTINGS, Bluetooth permissions and LiveKit's screen share service are
+  removed from the manifest. At `THERMAL_STATUS_SEVERE` capture drops to 10 fps.
+
+Self-test without the exam server (debug builds only; not in release bundles):
+
+```sh
+livekit-server --dev --config <yaml with port 27880, rtc.tcp_port 27881, rtc.port_range 27890-27899>
+node tools/media-self-test/mint-token.mjs publish        # phone token, room exam-test
+adb shell am start -n org.phoneproctor.companion/.MainActivity   -d "phoneproctor://media-self-test?url=ws://10.0.2.2:27880&token=<token>"
+python tools/media-self-test/subscribe.py ws://127.0.0.1:27880 "$(node tools/media-self-test/mint-token.mjs subscribe)" 60
+```
+
+`tools/media-self-test/mock-exam-server.mjs` stands in for the phone endpoints so the full
+pair -> Status -> live video flow runs on an emulator (`preview` mode answers 409).
+
 ## Build types
 
 | Build type | JavaScript | Debuggable | R8 / resource shrinking | Signing | Screenshots |
