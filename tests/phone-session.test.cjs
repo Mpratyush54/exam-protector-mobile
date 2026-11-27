@@ -245,3 +245,18 @@ test('server addresses get https:// added and never surface a raw "Invalid URL"'
     assert.throws(() => m.normalizeApiBase(bad), error => !/Invalid URL/.test(error.message) && /exam server address/.test(error.message), bad);
   }
 });
+
+test('exam state is derived from the server status and reported with each status', async () => {
+  const m = load({fetch: async () => json(200, {desired: 'PAUSED', observed: 'IN_EXAM', may_capture: false, camera_enabled: true})});
+  assert.equal(m.examState({desired: 'ENDED'}), 'ended');
+  assert.equal(m.examState({desired: 'PAUSED', observed: 'IN_EXAM'}), 'paused');
+  assert.equal(m.examState({desired: 'IN_EXAM', observed: 'READY', may_capture: false}), 'in_progress');
+  assert.equal(m.examState({desired: 'READY', observed: 'READY'}), 'waiting');
+  assert.equal(m.examState(), 'waiting');
+  const {service, statuses} = startSession(m, {camera: {}});
+  await m.clock.fireLoop(m);
+  await flush();
+  assert.equal(statuses.at(-1).exam, 'paused');
+  assert.equal(statuses.at(-1).state, 'waiting');
+  service.stop();
+});

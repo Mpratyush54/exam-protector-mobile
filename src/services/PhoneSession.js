@@ -104,6 +104,14 @@ export function withTimeout(promise, ms, message, onLate) {
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
 }
 
+export function examState(status = {}) {
+  const states = [status.desired, status.observed];
+  if (states.includes('ENDED')) return 'ended';
+  if (states.includes('PAUSED')) return 'paused';
+  if (status.desired === 'IN_EXAM' || status.observed === 'IN_EXAM' || status.may_capture === true) return 'in_progress';
+  return 'waiting';
+}
+
 const CLEANUP_FAILED = 'Sharing stopped because a temporary camera image could not be removed. Close the app and contact your invigilator.';
 const filePath = uri => (uri ? String(uri).replace('file://', '') : undefined);
 
@@ -129,8 +137,10 @@ export class PhoneSession {
     let captureAllowed = false;
     let serverFailures = 0;
     let cameraWaits = 0;
+    // Exam state as last reported by the server: waiting, in_progress, paused or ended.
+    let exam = 'waiting';
     const connection = () => (serverFailures === 0 ? 'connected' : serverFailures < SERVER_ERROR_LIMIT ? 'reconnecting' : 'error');
-    const report = status => { if (current()) onStatus({captureAllowed, connection: connection(), ...status}); };
+    const report = status => { if (current()) onStatus({captureAllowed, connection: connection(), exam, ...status}); };
     const terminal = message => { this.stop(); onTerminal(message); };
     const discardLate = path => { if (path) RNFS.unlink(filePath(path)).catch(() => this._cleanupFailure()); };
     const request = async (url, init) => {
@@ -173,7 +183,8 @@ export class PhoneSession {
           if (current()) serverUnreachable(error);
           return;
         }
-        if (status.desired === 'ENDED' || status.observed === 'ENDED') { terminal('Your exam session has ended. Camera sharing has stopped.'); return; }
+        exam = examState(status);
+        if (exam === 'ended') { report({state: 'waiting'}); terminal('Your exam session has ended. Camera sharing has stopped.'); return; }
         if (status.may_capture !== true || status.camera_enabled !== true) {
           const message = status.camera_enabled === false ? 'Your exam policy has camera sharing turned off.'
             : status.desired === 'PAUSED' || status.observed === 'PAUSED' ? 'Your exam is paused. Camera sharing is off.'
