@@ -42,6 +42,9 @@ android/.gradle/
 android/.kotlin/
 android/build/
 android/app/build/
+android/app/.cxx/
+android/.kotlin/
+android/build/
 android/local.properties
 android/app/debug.keystore
 artifacts/

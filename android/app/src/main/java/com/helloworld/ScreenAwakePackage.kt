@@ -11,9 +11,10 @@ import com.facebook.react.uimanager.ViewManager
 class ScreenAwakeModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   override fun getName() = "ScreenAwake"
   @ReactMethod fun setAwake(enabled: Boolean) {
-    currentActivity?.runOnUiThread {
-      if (enabled) currentActivity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      else currentActivity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    val activity = reactApplicationContext.currentActivity ?: return
+    activity.runOnUiThread {
+      if (enabled) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
   }
 }
