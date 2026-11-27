@@ -127,7 +127,9 @@ export class PhoneSession {
 
   start(options) {
     this.stop();
-    const {apiBase, credential, cameraRef, onStatus, onTerminal} = options;
+    // media: optional PhoneMediaSession. When it owns the camera (live video), the
+    // loop keeps polling phone-status but takes no snapshots.
+    const {apiBase, credential, cameraRef, onStatus, onTerminal, media} = options;
     this.onCleanupFailure = onTerminal;
     if (this.cleanupFailed) { onTerminal(CLEANUP_FAILED); return; }
     const generation = this.generation;
@@ -141,7 +143,7 @@ export class PhoneSession {
     let exam = 'waiting';
     const connection = () => (serverFailures === 0 ? 'connected' : serverFailures < SERVER_ERROR_LIMIT ? 'reconnecting' : 'error');
     const report = status => { if (current()) onStatus({captureAllowed, connection: connection(), exam, ...status}); };
-    const terminal = message => { this.stop(); onTerminal(message); };
+    const terminal = message => { this.stop(); media?.stop('ended'); onTerminal(message); };
     const discardLate = path => { if (path) RNFS.unlink(filePath(path)).catch(() => this._cleanupFailure()); };
     const request = async (url, init) => {
       const controller = new AbortController();
@@ -192,10 +194,12 @@ export class PhoneSession {
             : status.laptop_ready === false ? 'Waiting for your laptop to reconnect and pass its camera checks.'
             : 'Waiting for your invigilator to start the exam. Camera sharing is off.';
           captureAllowed = false;
+          media?.stop(exam === 'paused' ? 'paused' : 'not_capturing');
           report({state: 'waiting', message});
           return;
         }
         captureAllowed = true;
+        if (media?.ensure({apiBase, credential})) { cameraWaits = 0; report({state: 'live'}); return; }
         if (!NativeModules.EvidenceImage?.prepareImage) { terminal('This device build cannot prepare secure snapshots. Camera sharing is off. Ask your invigilator for a supported build.'); return; }
         const camera = cameraRef.current;
         if (!camera) {
