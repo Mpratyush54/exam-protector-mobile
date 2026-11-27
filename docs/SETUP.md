@@ -20,9 +20,15 @@ npm run android
 
 The debug keystore is a standard template development key and is ignored by Git. The debug APK requires Metro to display JavaScript. For emulator-to-host local mode, use `10.0.2.2` as the laptop address. Real camera, audio and motion validation requires a physical phone.
 
-The default screen uses secure exam pairing: enter the HTTPS server origin, session ID and one-time pairing code from the console, then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. Secrets stay in memory and are discarded on disconnect or backgrounding. Remote microphone and movement sharing are explicitly off.
+The default screen uses secure exam pairing: enter the HTTPS server origin (`https://` is added if omitted; release builds reject `http://`), session ID and one-time pairing code from the console, then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. The credential stays in memory only. Leaving the app, turning off the screen, or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` (2 s cap; a 404 from an older server is ignored) and then discards the credential; the student needs a new code to pair again. The Android permission dialog does not count as leaving the app. Remote microphone and movement sharing are explicitly off.
 
-Debug builds additionally expose local development mode, clearly labeled unencrypted. The user must choose microphone sharing, agree to the disclosure, and grant permissions before a local connection starts. There is no automatic scanning or automatic background reconnection.
+### Silent capture
+
+Evidence snapshots are taken silently: `patches/react-native-camera-kit+13.0.0.patch` removes camera-kit's `MediaActionSound` shutter click and the viewfinder flash, and makes `capture()` reject instead of hanging when the camera is not bound. Snapshots are taken at uniformly random intervals of 3-7 s (plus processing time), well inside the server's 20 s stale threshold. Capture and image preparation each time out after 8 s and a 60 s watchdog restarts a stalled loop. The consent text tells students that the phone captures images silently at random times and that invigilators can see them.
+
+Some jurisdictions (for example Japan and South Korea) require camera phones to play an audible shutter sound when taking photos. Review that requirement before distributing the app in such a region; a build for that region may need the `MediaActionSound` hunk restored in the patch.
+
+Debug builds additionally expose local development mode, clearly labeled unencrypted. Its modules (WebRTC, WebSocket frame streaming, sensors) are loaded through `__DEV__`-guarded lazy requires and are absent from the release JavaScript bundle; the `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` permissions live only in `android/app/src/debug/AndroidManifest.xml`. The user must choose microphone sharing, agree to the disclosure, and grant permissions before a local connection starts. There is no automatic scanning or automatic background reconnection.
 
 To create a self-contained APK that opens without Metro:
 
@@ -35,7 +41,7 @@ The result is `android/app/build/outputs/apk/preview/app-preview.apk`. This uses
 
 ## Verification
 
-`npm test` exercises connection replacement isolation and privacy cleanup races. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
+`npm test` exercises the phone snapshot session (random cadence, capture timeouts and watchdog, unpair on stop, pairing error mapping, address and session ID normalization), connection replacement isolation and privacy cleanup races. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
 
 ## Release gates
 
@@ -50,3 +56,11 @@ Required before launch:
 - Supply and validate an iOS native project on macOS if iOS distribution is required. This Windows checkout contains no active iOS project.
 
 These gates are explicit because a visual preview is not proof of a safe production deployment.
+
+## Troubleshooting
+
+- The Android application ID is `com.anonymous.mobileapp`; the launcher name is "Phone Proctor".
+- Metro cannot find a module: `npm start -- --reset-cache`.
+- Gradle resource merge errors after switching branches: `cd android; .\gradlew.bat clean; .\gradlew.bat assembleDebug --max-workers=2`.
+- JavaScript logs from a connected device: `adb logcat *:S ReactNative:V ReactNativeJS:V`.
+- Camera preview stays blank: check Settings > Apps > Phone Proctor > Permissions, and close other apps that hold the camera. Sensors and camera behave differently on emulators; validate on a physical phone.

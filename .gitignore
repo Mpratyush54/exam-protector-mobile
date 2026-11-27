@@ -45,3 +45,7 @@ android/app/build/
 android/local.properties
 android/app/debug.keystore
 artifacts/
+
+# Archived Expo native project and IDE settings (kept locally, not tracked)
+android.expo.backup/
+.idea/
