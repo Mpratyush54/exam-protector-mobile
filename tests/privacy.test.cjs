@@ -57,3 +57,14 @@ test('a canceled phone capture reports cleanup failure and blocks a new pairing'
   service.start(options);
   assert.match(notices[1], /temporary camera image could not be removed/);
 });
+test('consent and help disclose live video, both cameras, live viewing and what is kept', () => {
+  const pair = fs.readFileSync(require.resolve('../src/screens/PairScreen.js'), 'utf8');
+  const help = fs.readFileSync(require.resolve('../src/screens/HelpScreen.js'), 'utf8');
+  const consent = /export const CONSENT = '([^']+)'/.exec(pair)[1];
+  for (const phrase of [/live video from the back camera/, /front camera/, /random times/, /Invigilators can see them live/, /not recorded except short clips around flagged moments and the start-of-exam checks/, /snapshots are stored/]) assert.match(consent, phrase);
+  for (const phrase of [/stream live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded\. Only short clips around moments flagged for review and the start-of-exam checks are stored\./]) assert.match(help, phrase);
+  // The self-test is development-only and must be required behind __DEV__.
+  const app = fs.readFileSync(require.resolve('../App.js'), 'utf8');
+  assert.match(app, /const MediaSelfTest = __DEV__ \? require\('\.\/src\/screens\/MediaSelfTestScreen'\)\.default : null;/);
+  assert.doesNotMatch(app, /import .*MediaSelfTestScreen/);
+});

@@ -1,11 +1,13 @@
 import React from 'react';
 import {ScrollView, StyleSheet} from 'react-native';
-import {BatteryCharging, Camera, Eye, LogOut, MonitorSmartphone, RotateCcw, ScanLine, ShieldCheck, Smartphone, UserRound} from 'lucide-react-native';
+import {Archive, BatteryCharging, Camera, Eye, LogOut, MonitorSmartphone, RotateCcw, ScanLine, ShieldCheck, Smartphone, UserRound, Video} from 'lucide-react-native';
 import {LargeTitle, Row, Section} from '../components/ui';
 import {spacing, useTheme} from '../theme';
 
-// Plain-language guidance. Keep it accurate: images are captured silently at
-// random times and invigilators can see them; leaving the app ends sharing.
+// Plain-language guidance. Keep it accurate and consistent with the consent on
+// the Pair screen: live video (back camera, and front camera at the same time or
+// in short random views) or silent random snapshots; invigilators see them live;
+// only clips around flags and the start-of-exam checks are kept; leaving ends sharing.
 export default function HelpScreen() {
   const t = useTheme();
   return <ScrollView contentContainerStyle={s.content}>
@@ -16,12 +18,14 @@ export default function HelpScreen() {
       <Row multiline icon={BatteryCharging} iconColor={t.icon.green} title="Plugged in" detail="Keep the phone charging. The screen stays on while sharing, which uses battery."/>
     </Section>
     <Section title="What is captured">
-      <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera images only" detail="While your exam runs, the phone takes camera images silently at random times, a few seconds apart. No audio or movement data is collected."/>
-      <Row multiline icon={Eye} iconColor={t.icon.orange} title="Who sees them" detail="Images are sent to your exam server, where your invigilators can see them."/>
-      <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured until you pair and your invigilator starts the exam."/>
+      <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail="While your exam runs, the phone may stream live video from its back camera, and from its front camera too: on phones that can use both cameras at once, both are shared all the time; on other phones the front camera is shown for a few seconds at random times. No audio or movement data is collected."/>
+      <Row multiline icon={Camera} iconColor={t.icon.blue} title="Snapshots if live video is off" detail="If your exam does not use live video, or it cannot connect, the phone takes camera images silently at random times, a few seconds apart, instead."/>
+      <Row multiline icon={Eye} iconColor={t.icon.orange} title="Who sees them" detail="Video and images are sent to your exam server, where your invigilators can see them live."/>
+      <Row multiline icon={Archive} iconColor={t.icon.purple} title="What is kept" detail="Live video is not recorded. Only short clips around moments flagged for review and the start-of-exam checks are stored. Snapshots, when used instead, are stored with your exam."/>
+      <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair and your invigilator starts the exam."/>
     </Section>
     <Section title="If you leave the app">
-      <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, locking the phone or turning off the screen stops sharing straight away."/>
+      <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, locking the phone or turning off the screen stops live video and snapshots straight away."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.orange} title="You will need a new code" detail="To share again, ask your invigilator for a new pairing code and pair from the Pair tab."/>
     </Section>
     <Section title="Pairing">

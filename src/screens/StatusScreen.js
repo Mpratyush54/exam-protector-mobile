@@ -1,6 +1,6 @@
 import React from 'react';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
-import {Camera, CameraOff, Clock, CloudCheck, GraduationCap, RefreshCw, Server} from 'lucide-react-native';
+import {Camera, CameraOff, Clock, CloudCheck, GraduationCap, RefreshCw, Server, Video} from 'lucide-react-native';
 import NetworkStatus from '../components/NetworkStatus';
 import {Button, Chip, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {radii, spacing, type, useTheme} from '../theme';
@@ -9,6 +9,17 @@ export const CAMERA_CHIPS = {
   stored: ['ok', 'Sharing'], starting: ['info', 'Starting…'], waiting: ['neutral', 'Off for now'],
   reconnecting: ['warn', 'Reconnecting…'], unavailable: ['warn', 'Not sent'], error: ['error', 'Camera error'],
 };
+// Live video (PhoneMediaSession status) replaces the snapshot chip while it runs.
+export const LIVE_CHIPS = {connecting: ['info', 'Starting live video…'], reconnecting: ['warn', 'Reconnecting…']};
+export function liveChip(media) {
+  if (!media || media.mode !== 'live') return null;
+  if (media.state === 'connected') return ['ok', media.cameraMode === 'dual' ? 'Live — dual' : 'Live — back camera'];
+  return LIVE_CHIPS[media.state] || LIVE_CHIPS.connecting;
+}
+export function previewLabel(cameraType, media) {
+  if (media?.mode === 'live') return media.camera === 'front' ? 'Live · front camera' : media.cameraMode === 'dual' ? 'Live · back camera (front also shared)' : 'Live · back camera';
+  return cameraType === 'front' ? 'Front camera · room view' : 'Rear camera · desk view';
+}
 export const CONNECTION_CHIPS = {connected: ['ok', 'Connected'], reconnecting: ['warn', 'Reconnecting…'], error: ['error', 'Connection error']};
 export const EXAM_CHIPS = {waiting: ['neutral', 'Waiting to start'], in_progress: ['ok', 'In progress'], paused: ['warn', 'Paused'], ended: ['neutral', 'Ended']};
 
@@ -20,11 +31,12 @@ function chipRow(t, {icon, color, title, chip, label}) {
   return <Row icon={icon} iconColor={color} title={title} accessibilityLabel={`${label || title}, ${text}`} accessory={<Chip tone={tone} label={text}/>}/>;
 }
 
-function headline({paired, exam, snapshot, connection}) {
+function headline({paired, exam, snapshot, connection, live}) {
   if (!paired) return exam === 'ended' ? ['Exam ended', 'Sharing has stopped. You can close the app.'] : ['Not paired', 'Pair this phone from the Pair tab to start sharing.'];
   if (connection === 'error' || snapshot.state === 'error') return ['Needs attention', 'Sharing is having trouble. It keeps retrying; if this continues, tell your invigilator.'];
   if (connection === 'reconnecting' || snapshot.state === 'reconnecting') return ['Reconnecting', 'The exam server cannot be reached right now. Keep this app open; sharing retries automatically.'];
   if (exam === 'paused') return ['Exam paused', 'Camera sharing is off until your invigilator resumes the exam.'];
+  if (exam === 'in_progress' && live) return ['Sharing live video', 'Invigilators can see this phone’s camera live. Keep this app open with the screen on; leaving the app or turning off the screen ends sharing.'];
   if (exam === 'in_progress') return ['Sharing', 'Keep this app open with the screen on. Leaving the app or turning off the screen ends sharing.'];
   return ['Waiting for exam', 'Keep this app open with the screen on. Sharing starts when your invigilator starts the exam.'];
 }
@@ -32,9 +44,10 @@ function headline({paired, exam, snapshot, connection}) {
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onChangeCamera, onStop,
-    address, devPreview, onGoToPair} = props;
-  const [title, subtitle] = headline({paired, exam, snapshot, connection});
-  const cameraChip = !paired ? ['neutral', 'Off'] : !snapshot.captureAllowed && snapshot.state === 'waiting' ? CAMERA_CHIPS.waiting : CAMERA_CHIPS[snapshot.state] || CAMERA_CHIPS.starting;
+    address, devPreview, onGoToPair, media} = props;
+  const live = paired && media?.mode === 'live';
+  const [title, subtitle] = headline({paired, exam, snapshot, connection, live});
+  const cameraChip = !paired ? ['neutral', 'Off'] : live ? liveChip(media) : !snapshot.captureAllowed && snapshot.state === 'waiting' ? CAMERA_CHIPS.waiting : CAMERA_CHIPS[snapshot.state] || CAMERA_CHIPS.starting;
   const receipt = !paired ? ['neutral', 'None'] : snapshot.state === 'stored' ? ['ok', 'Received'] : snapshot.state === 'unavailable' ? ['warn', 'Not confirmed'] : lastStoredAt ? ['ok', 'Received'] : ['neutral', 'None yet'];
   return <ScrollView contentContainerStyle={s.content}>
     <LargeTitle title={title} subtitle={subtitle} live/>
@@ -45,8 +58,10 @@ export default function StatusScreen(props) {
     <Section title="Sharing">
       {chipRow(t, {icon: Camera, color: t.icon.blue, title: 'Camera', chip: cameraChip})}
       {chipRow(t, {icon: Server, color: t.icon.green, title: 'Connection', chip: paired ? CONNECTION_CHIPS[connection] || CONNECTION_CHIPS.connected : ['neutral', 'Not paired']})}
-      <Row icon={Clock} iconColor={t.icon.orange} title="Last snapshot" value={clock(lastStoredAt) || 'None yet'} accessibilityLabel={`Last snapshot, ${clock(lastStoredAt) || 'none yet'}`}/>
-      {chipRow(t, {icon: CloudCheck, color: t.icon.grey, title: 'Server receipt', chip: receipt})}
+      {live ? <Row icon={Video} iconColor={t.icon.red} title="Live video" value={media.state === 'connected' ? 'On' : 'Starting'} accessibilityLabel={`Live video, ${media.state === 'connected' ? 'on' : 'starting'}`}/> : <>
+        <Row icon={Clock} iconColor={t.icon.orange} title="Last snapshot" value={clock(lastStoredAt) || 'None yet'} accessibilityLabel={`Last snapshot, ${clock(lastStoredAt) || 'none yet'}`}/>
+        {chipRow(t, {icon: CloudCheck, color: t.icon.grey, title: 'Server receipt', chip: receipt})}
+      </>}
       {paired && <NetworkStatus/>}
     </Section>
 
@@ -57,10 +72,10 @@ export default function StatusScreen(props) {
     {paired && <Section title="Camera view">
       <View style={[s.preview, {backgroundColor: t.surface, borderColor: t.border}]}>
         {preview || <View style={s.previewEmpty}><CameraOff size={28} color={t.muted}/><Text style={[type.footnote, {color: t.muted}]}>Camera sharing is off</Text></View>}
-        <View style={[s.previewLabel, {backgroundColor: t.scrim}]}><Text style={[type.caption, {color: t.onScrim}]}>{cameraType === 'front' ? 'Front camera · room view' : 'Rear camera · desk view'}</Text></View>
+        <View style={[s.previewLabel, {backgroundColor: t.scrim}]}><Text style={[type.caption, {color: t.onScrim}]}>{previewLabel(cameraType, media)}</Text></View>
       </View>
       <View style={{height: spacing.sm}}/>
-      <Row icon={RefreshCw} iconColor={t.icon.grey} title="Change camera view" chevron onPress={onChangeCamera} accessibilityHint="Asks for confirmation before switching cameras"/>
+      {!live && <Row icon={RefreshCw} iconColor={t.icon.grey} title="Change camera view" chevron onPress={onChangeCamera} accessibilityHint="Asks for confirmation before switching cameras"/>}
     </Section>}
 
     {!!address && paired && <Text style={[type.caption, {color: t.muted, textAlign: 'center', marginTop: spacing.lg}]} numberOfLines={2}>{address}</Text>}

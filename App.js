@@ -1,14 +1,16 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {Alert, AppState, Linking, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
+import {Alert, AppState, Linking, NativeEventEmitter, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
 import {Activity, CircleHelp, QrCode} from 'lucide-react-native';
 import PairScreen from './src/screens/PairScreen';
 import StatusScreen from './src/screens/StatusScreen';
 import HelpScreen from './src/screens/HelpScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
 import CameraStream from './src/components/CameraView';
+import LivePreview from './src/components/LivePreview';
 import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
+import {MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
 import {parsePairingUri} from './src/services/pairingUri';
 import {spacing, type, useTheme} from './src/theme';
 
@@ -16,12 +18,30 @@ const LEFT_APP = 'Sharing stopped because you left the app or turned off the scr
 const INITIAL_SNAPSHOT = {state: 'waiting', captureAllowed: false, connection: 'connected'};
 const SCAN_PERMISSION = 'Camera access is needed to scan the QR code. Allow camera access for Phone Proctor in Android Settings, or enter the code manually.';
 
+// Live video (LiveKit) through the native PhoneMedia module; snapshots are the fallback.
+function createMediaSession() {
+  const native = Platform.OS === 'android' ? NativeModules.PhoneMedia : null;
+  return new PhoneMediaSession({
+    native, fetch: (...args) => fetch(...args), development: __DEV__,
+    subscribe: handler => {
+      const sub = new NativeEventEmitter(native).addListener('PhoneMediaEvent', handler);
+      return () => sub.remove();
+    },
+  });
+}
+
+// Development-only live video self-test (never in release: __DEV__ is folded to
+// false and the require below is dropped from the bundle).
+const MediaSelfTest = __DEV__ ? require('./src/screens/MediaSelfTestScreen').default : null;
+const SELF_TEST_LINK = 'phoneproctor://media-self-test';
+
 // Development-only status previews for reviewing the Status tab without a
 // server. __DEV__ is constant-folded to false in release, so none of this ships.
 const DEV_PREVIEWS = __DEV__ ? [
   null,
   {name: 'Waiting', paired: true, connection: 'connected', exam: 'waiting', snapshot: {state: 'waiting', captureAllowed: false, message: 'Waiting for your invigilator to start the exam. Camera sharing is off.'}},
   {name: 'Sharing', paired: true, connection: 'connected', exam: 'in_progress', stored: true, snapshot: {state: 'stored', captureAllowed: true}},
+  {name: 'Live video', paired: true, connection: 'connected', exam: 'in_progress', snapshot: {state: 'live', captureAllowed: true}, media: {mode: 'live', state: 'connected', cameraMode: 'back-only-switching', camera: 'back'}},
   {name: 'Reconnecting', paired: true, connection: 'reconnecting', exam: 'in_progress', stored: true, snapshot: {state: 'reconnecting', captureAllowed: true, message: 'The exam server cannot be reached. Retrying…'}},
   {name: 'Paused', paired: true, connection: 'connected', exam: 'paused', stored: true, snapshot: {state: 'waiting', captureAllowed: false, message: 'Your exam is paused. Camera sharing is off.'}},
   {name: 'Ended', paired: false, exam: 'ended', stored: true, error: 'Your exam session has ended. Camera sharing has stopped.', snapshot: {state: 'waiting', captureAllowed: false}},
@@ -50,6 +70,10 @@ function PhoneProctor() {
   const [prefill, setPrefill] = useState(null);
   const [manualRequest, setManualRequest] = useState(0);
   const [previewIndex, setPreviewIndex] = useState(0);
+  const [media, setMedia] = useState(MEDIA_OFF);
+  const [selfTest, setSelfTest] = useState(null);
+  const mediaRef = useRef(null);
+  if (!mediaRef.current) mediaRef.current = createMediaSession();
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const cameraRef = useRef(null);
@@ -70,6 +94,7 @@ function PhoneProctor() {
     credentialRef.current = null;
     pairingController.current?.abort();
     PhoneSession.stop();
+    mediaRef.current.stop('stopped');
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
@@ -85,6 +110,7 @@ function PhoneProctor() {
   }
   useEffect(() => {
     mounted.current = true; // also after a Fast Refresh re-runs this effect
+    mediaRef.current.onChange = next => { if (mounted.current) setMedia(next); };
     const sub = AppState.addEventListener('change', next => {
       // Permission dialogs move the activity to the background; they are part
       // of pairing, not the student leaving. Only a real background after
@@ -97,7 +123,7 @@ function PhoneProctor() {
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
-    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason)});
     return ()=>PhoneSession.stop();
   }, [active]);
 
@@ -137,6 +163,7 @@ function PhoneProctor() {
   // Pairing links (QR code scanned in-app, or phoneproctor://pair opened by the
   // camera app) only fill the form; the student still reviews, consents and pairs.
   function applyPairingUri(text) {
+    if (__DEV__ && String(text).startsWith(SELF_TEST_LINK)) { openSelfTest(text); return; }
     if (['connected','connecting','permissions'].includes(currentState.current)) return;
     const parsed = parsePairingUri(text, {development: __DEV__});
     setScanning(false); setTab('pair');
@@ -166,26 +193,38 @@ function PhoneProctor() {
     if (!mounted.current) return;
     setError(''); setScanning(true);
   }
-  const confirmStop = () => Alert.alert('Stop sharing?', 'Camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
+  const confirmStop = () => Alert.alert('Stop sharing?', 'Live video and camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
+
+  function openSelfTest(link) {
+    if (!__DEV__ || ['connected','connecting','permissions'].includes(currentState.current)) return;
+    let prefill = {};
+    try { const q = new URL(link).searchParams; prefill = {url: q.get('url') || '', token: q.get('token') || ''}; } catch (_) { /* empty form */ }
+    setScanning(false); setSelfTest({...prefill, key: Date.now()});
+  }
 
   const devPreview = __DEV__ && !active ? DEV_PREVIEWS[previewIndex] : null;
+  const liveVideo = media.mode === 'live';
   const statusProps = devPreview ? {
-    paired: devPreview.paired, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam,
+    paired: devPreview.paired, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam, media: devPreview.media || MEDIA_OFF,
     lastStoredAt: devPreview.stored ? new Date(2026, 10, 28, 14, 32, 5) : null, error: devPreview.error || '', address: devPreview.paired ? 'https://exam.example.edu' : '',
     preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
     onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
   } : {
-    paired: active, snapshot, connection, exam, lastStoredAt, error, address,
-    preview: active && snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
+    paired: active, snapshot, connection, exam, lastStoredAt, error, address, media,
+    // Exactly one owner of the camera: the live stream (native) or the snapshot view.
+    preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
     onStop: confirmStop, onChangeCamera: changeCamera,
   };
-  const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state));
+  const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state) || (liveVideo && media.state === 'reconnecting'));
   const tabs = [
     {key: 'pair', label: 'Pair', icon: QrCode},
     {key: 'status', label: 'Status', icon: Activity, dot: needsAttention && tab !== 'status'},
     {key: 'help', label: 'Help', icon: CircleHelp},
   ];
-  const devToggle = __DEV__ && !active ? <Button variant="ghost" style={{marginTop: spacing.xl}} label={`Preview status: ${DEV_PREVIEWS[previewIndex]?.name || 'Live'} (development only)`} onPress={() => setPreviewIndex(i => (i + 1) % DEV_PREVIEWS.length)}/> : null;
+  const devToggle = __DEV__ && !active ? <>
+    <Button variant="ghost" style={{marginTop: spacing.xl}} label={`Preview status: ${DEV_PREVIEWS[previewIndex]?.name || 'Live'} (development only)`} onPress={() => setPreviewIndex(i => (i + 1) % DEV_PREVIEWS.length)}/>
+    <Button variant="ghost" label="Media self-test (development only)" onPress={() => openSelfTest(SELF_TEST_LINK)}/>
+  </> : null;
   const hidden = {importantForAccessibility: 'no-hide-descendants', accessibilityElementsHidden: true};
   const shown = key => tab === key && !scanning;
 
@@ -208,6 +247,7 @@ function PhoneProctor() {
       </View>
     </View>
     {!scanning && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
+    {__DEV__ && selfTest && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background, paddingTop: insets.top}]}><MediaSelfTest key={selfTest.key} initialUrl={selfTest.url} initialToken={selfTest.token} onClose={() => setSelfTest(null)}/></View>}
     {scanning && <View style={StyleSheet.absoluteFill}><ScannerScreen onResult={parsed => { setScanning(false); setTab('pair'); setError(''); setPrefill({...parsed, key: Date.now()}); }} onCancel={() => setScanning(false)} onManual={() => { setScanning(false); setTab('pair'); setManualRequest(Date.now()); }}/></View>}
   </View>;
 }

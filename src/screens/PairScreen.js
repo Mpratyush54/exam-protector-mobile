@@ -1,8 +1,15 @@
 import React, {useEffect, useState} from 'react';
 import {KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import {Camera, Check, Hash, KeyRound, Keyboard, Mic, QrCode, Server, ShieldCheck} from 'lucide-react-native';
+import {Archive, Camera, Check, Hash, KeyRound, Keyboard, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
 import {AppMark, Button, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {radii, spacing, touch, type, useTheme} from '../theme';
+
+// Consent and disclosure copy. It must match what the app does (PhoneMediaSession,
+// PhoneSession, native PhoneMedia); keep HelpScreen consistent with it.
+export const LIVE_VIDEO = 'While your exam runs, this phone may stream live video from its back camera, and from its front camera too: either at the same time or for a few seconds at random times. Invigilators can watch it live. No audio is sent.';
+export const SNAPSHOTS = 'If live video is not available for your exam, the phone instead captures camera images silently at random times, a few seconds apart. Invigilators can see these images.';
+export const KEPT = 'Live video is not recorded. Only short clips around moments flagged for review and the start-of-exam checks are stored. Snapshots, when used instead, are stored with your exam.';
+export const CONSENT = 'I agree that during this exam this phone will share its camera with the exam server: live video from the back camera (and the front camera, at the same time or for a few seconds at random times) or, if live video is not available, camera images captured silently at random times. Invigilators can see them live. Live video is not recorded except short clips around flagged moments and the start-of-exam checks; snapshots are stored with my exam.';
 
 const shortId = id => (id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id);
 const hostOf = origin => origin.replace(/^https?:\/\//, '');
@@ -73,14 +80,16 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
         </Section>}
 
         <Section title="What you share" initiallyOpen>
-          <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera snapshots" detail="Images are captured silently at random times, a few seconds apart, while your exam runs. Invigilators can see these images."/>
+          <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail={LIVE_VIDEO}/>
+          <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera snapshots" detail={SNAPSHOTS}/>
+          <Row multiline icon={Archive} iconColor={t.icon.orange} title="What is kept" detail={KEPT}/>
           <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio or movement data is collected."/>
         </Section>
 
         {entry !== 'choose' && <>
           <Pressable accessibilityRole="checkbox" accessibilityState={{checked: consent, disabled: busy}} disabled={busy} onPress={() => setConsent(!consent)} style={s.consent}>
             <View style={[s.checkbox, {borderColor: consent ? t.primary : t.borderStrong, backgroundColor: consent ? t.primary : t.background}]}>{consent && <Check size={16} color={t.primaryText} strokeWidth={3}/>}</View>
-            <Text style={[type.footnote, {color: t.text, flex: 1}]}>I agree that this phone will capture camera images silently at random times during this exam and send them to the exam server, where invigilators can see them.</Text>
+            <Text style={[type.footnote, {color: t.text, flex: 1}]}>{CONSENT}</Text>
           </Pressable>
         </>}
 
@@ -94,7 +103,7 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
         {entry !== 'choose' && !busy && <Button variant="ghost" label="Start over" onPress={() => { setEntry('choose'); setConsent(false); setAddress(''); setSessionId(''); setPairingToken(''); }}/>}
       </>}
 
-      <View style={s.footer}><ShieldCheck size={15} color={t.muted}/><Text style={[type.caption, {color: t.muted, flexShrink: 1}]}>No images are captured until you pair and your invigilator starts the exam.</Text></View>
+      <View style={s.footer}><ShieldCheck size={15} color={t.muted}/><Text style={[type.caption, {color: t.muted, flexShrink: 1}]}>No video or images are captured until you pair and your invigilator starts the exam.</Text></View>
     </ScrollView>
   </KeyboardAvoidingView>;
 }
