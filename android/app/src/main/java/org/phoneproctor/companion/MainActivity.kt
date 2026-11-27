@@ -1,4 +1,4 @@
-package com.anonymous.mobileapp
+package org.phoneproctor.companion
 
 import android.os.Bundle
 import android.view.WindowManager
@@ -11,7 +11,9 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    if (!BuildConfig.DEBUG || BuildConfig.BUNDLED_PREVIEW) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    // Block screenshots and the recents thumbnail in release and preview builds.
+    // Only a preview built for UI review with -P reviewScreenshots allows them.
+    if (!BuildConfig.DEBUG && !BuildConfig.REVIEW_SCREENSHOTS) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
   }
 
   /**

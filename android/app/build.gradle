@@ -55,6 +55,40 @@ react {
 }
 
 /**
+ * Release signing. Values come from environment variables or from Gradle
+ * properties in ~/.gradle/gradle.properties (same names). Never commit them
+ * or the keystore to this repository.
+ */
+def signingValue = { String name ->
+    def value = System.getenv(name) ?: (project.findProperty(name) as String)
+    return value?.trim() ? value.trim() : null
+}
+def releaseSigning = [
+    storeFile    : signingValue('PHONE_PROCTOR_UPLOAD_STORE_FILE'),
+    storePassword: signingValue('PHONE_PROCTOR_UPLOAD_STORE_PASSWORD'),
+    keyAlias     : signingValue('PHONE_PROCTOR_UPLOAD_KEY_ALIAS'),
+    keyPassword  : signingValue('PHONE_PROCTOR_UPLOAD_KEY_PASSWORD'),
+]
+releaseSigning.missing = releaseSigning.findAll { k, v -> v == null }.keySet().collect {
+    'PHONE_PROCTOR_UPLOAD_' + it.replaceAll(/([A-Z])/, '_$1').toUpperCase()
+}
+if (releaseSigning.missing.isEmpty() && !file(releaseSigning.storeFile).isFile()) {
+    releaseSigning.missing = ["PHONE_PROCTOR_UPLOAD_STORE_FILE (no file at ${releaseSigning.storeFile})"]
+}
+releaseSigning.ready = releaseSigning.missing.isEmpty()
+
+// Fail any release build clearly instead of producing an unsigned APK or
+// falling back to the debug key. Debug and preview builds are unaffected.
+gradle.taskGraph.whenReady { graph ->
+    def releaseTasks = graph.allTasks.findAll { it.project == project && it.name ==~ /(assemble|bundle|package|install|sign)Release.*/ }
+    if (!releaseTasks.isEmpty() && !releaseSigning.ready) {
+        throw new GradleException("Release signing is not configured. Set ${releaseSigning.missing.join(', ')} " +
+            "as environment variables or in ~/.gradle/gradle.properties (see docs/SETUP.md). " +
+            "Release builds never fall back to the debug key.")
+    }
+}
+
+/**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
  */
 def enableProguardInReleaseBuilds = false
@@ -77,14 +111,17 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace "com.anonymous.mobileapp"
+    // Placeholder application ID: the owner must confirm it before the first
+    // Play upload, because it can never change afterwards (docs/SETUP.md).
+    namespace "org.phoneproctor.companion"
     defaultConfig {
-        applicationId "com.anonymous.mobileapp"
+        applicationId "org.phoneproctor.companion"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "0.2.0"
         buildConfigField "boolean", "BUNDLED_PREVIEW", "false"
+        buildConfigField "boolean", "REVIEW_SCREENSHOTS", "false"
         externalNativeBuild {
             cmake {
                 // See cmake/windows-clang-driver.cmake.
@@ -93,28 +130,48 @@ android {
         }
     }
     signingConfigs {
+        // Template development key (git-ignored). Used by debug and preview
+        // builds only; release never falls back to it.
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (releaseSigning.ready) {
+            release {
+                storeFile file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
-        preview {
-            initWith debug
-            matchingFallbacks = ['debug']
-            buildConfigField "boolean", "BUNDLED_PREVIEW", "true"
-            versionNameSuffix "-preview"
-        }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
+            debuggable false
+            // Upload key from the environment or ~/.gradle/gradle.properties,
+            // never from this repository. Missing values fail the build (below).
+            signingConfig releaseSigning.ready ? signingConfigs.release : null
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        // Self-contained review build: bundled JavaScript, no Metro, not
+        // debuggable, built like release. It is signed with the DEVELOPMENT
+        // key so reviewers can install it; it must never be uploaded to a store.
+        preview {
+            initWith release
+            debuggable false
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+            buildConfigField "boolean", "BUNDLED_PREVIEW", "true"
+            // Building with -P reviewScreenshots lets UI review capture screenshots of the
+            // preview build (FLAG_SECURE off). Release always keeps FLAG_SECURE.
+            buildConfigField "boolean", "REVIEW_SCREENSHOTS", project.hasProperty('reviewScreenshots') ? "true" : "false"
+            versionNameSuffix "-preview"
         }
     }
 }

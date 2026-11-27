@@ -1,4 +1,4 @@
-package com.anonymous.mobileapp
+package org.phoneproctor.companion
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory

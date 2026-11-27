@@ -1,4 +1,4 @@
-package com.anonymous.mobileapp
+package org.phoneproctor.companion
 
 import android.view.WindowManager
 import com.facebook.react.ReactPackage

@@ -1,4 +1,4 @@
-package com.anonymous.mobileapp
+package org.phoneproctor.companion
 
 import android.app.Application
 import com.facebook.react.PackageList
