@@ -113,6 +113,7 @@ export default function App() {
     if (AppState.currentState === 'background' && currentState.current === 'connected') stop('disconnected', LEFT_APP);
   }
   useEffect(() => {
+    mounted.current = true; // also after a Fast Refresh re-runs this effect
     const sub = AppState.addEventListener('change', next => {
       foreground.current = next === 'active';
       // Permission dialogs move the activity to the background; they are part
@@ -254,7 +255,7 @@ export default function App() {
   const statusProps = devPreview ? {
     paired: devPreview.paired, remote: true, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam,
     lastStoredAt: devPreview.stored ? new Date(2026, 10, 28, 14, 32, 5) : null, error: devPreview.error || '', address: devPreview.paired ? 'https://exam.example.edu' : '',
-    preview: <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
+    preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
     onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
   } : {
     paired: active, remote, snapshot, connection, exam, lastStoredAt, error, address,
@@ -277,7 +278,7 @@ export default function App() {
     <StatusBar barStyle={t.scheme === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={t.background} translucent={false}/>
     <View style={s.body}>
       <View style={s.fill} {...(shown('status') ? {} : hidden)}>
-        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle}/>
+        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle} onGoToPair={() => setTab('pair')}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
         <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>

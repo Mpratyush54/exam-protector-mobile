@@ -23,6 +23,7 @@ function chipRow(t, {icon, color, title, chip, label}) {
 function headline({paired, exam, snapshot, connection}) {
   if (!paired) return exam === 'ended' ? ['Exam ended', 'Sharing has stopped. You can close the app.'] : ['Not paired', 'Pair this phone from the Pair tab to start sharing.'];
   if (connection === 'error' || snapshot.state === 'error') return ['Needs attention', 'Sharing is having trouble. It keeps retrying; if this continues, tell your invigilator.'];
+  if (connection === 'reconnecting' || snapshot.state === 'reconnecting') return ['Reconnecting', 'The exam server cannot be reached right now. Keep this app open; sharing retries automatically.'];
   if (exam === 'paused') return ['Exam paused', 'Camera sharing is off until your invigilator resumes the exam.'];
   if (exam === 'in_progress') return ['Sharing', 'Keep this app open with the screen on. Leaving the app or turning off the screen ends sharing.'];
   return ['Waiting for exam', 'Keep this app open with the screen on. Sharing starts when your invigilator starts the exam.'];
@@ -31,7 +32,7 @@ function headline({paired, exam, snapshot, connection}) {
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, remote = true, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onChangeCamera, onStop,
-    frameState, audioState, sensors = {}, address, devPreview} = props;
+    frameState, audioState, sensors = {}, address, devPreview, onGoToPair} = props;
   const [title, subtitle] = headline({paired, exam, snapshot, connection});
   const cameraChip = !paired ? ['neutral', 'Off'] : remote ? (!snapshot.captureAllowed && snapshot.state === 'waiting' ? CAMERA_CHIPS.waiting : CAMERA_CHIPS[snapshot.state] || CAMERA_CHIPS.starting)
     : frameState === 'live' ? ['ok', 'Sending'] : frameState === 'unavailable' ? ['error', 'Unavailable'] : ['info', 'Starting…'];
@@ -39,7 +40,8 @@ export default function StatusScreen(props) {
   return <ScrollView contentContainerStyle={s.content}>
     <LargeTitle title={title} subtitle={subtitle} live/>
     {paired && remote && !!snapshot.message && <Notice tone={snapshot.state === 'error' ? 'error' : 'warn'}>{snapshot.message}</Notice>}
-    {!!error && <Notice tone={paired ? 'warn' : 'error'} role="alert">{error}</Notice>}
+    {!!error && <Notice tone={paired ? 'warn' : exam === 'ended' ? 'neutral' : 'error'} role="alert">{error}</Notice>}
+    {!paired && exam !== 'ended' && <Button style={{marginTop: spacing.lg}} variant="secondary" label="Go to Pair" onPress={onGoToPair}/>}
 
     <Section title="Sharing">
       {chipRow(t, {icon: Camera, color: t.icon.blue, title: remote ? 'Camera' : 'Camera frames', chip: cameraChip})}
@@ -60,6 +62,7 @@ export default function StatusScreen(props) {
         {preview || <View style={s.previewEmpty}><CameraOff size={28} color={t.muted}/><Text style={[type.footnote, {color: t.muted}]}>Camera sharing is off</Text></View>}
         <View style={[s.previewLabel, {backgroundColor: t.scrim}]}><Text style={[type.caption, {color: t.onScrim}]}>{cameraType === 'front' ? 'Front camera · room view' : 'Rear camera · desk view'}</Text></View>
       </View>
+      <View style={{height: spacing.sm}}/>
       <Row icon={RefreshCw} iconColor={t.icon.grey} title="Change camera view" chevron onPress={onChangeCamera} accessibilityHint="Asks for confirmation before switching cameras"/>
     </Section>}
 

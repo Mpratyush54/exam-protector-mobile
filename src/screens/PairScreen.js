@@ -43,6 +43,7 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
   return <KeyboardAvoidingView style={{flex: 1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
       <LargeTitle leading={<AppMark icon={ShieldCheck}/>} title="Phone Proctor" subtitle="Pair this phone with your exam so it can act as a second camera."/>
+      {!active && !!error && <View style={{marginBottom: spacing.lg}}><Notice tone="error" role="alert">{error}</Notice></View>}
 
       {active ? <>
         <Notice tone="ok">This phone is paired and sharing. Keep the app open with the screen on.</Notice>
@@ -92,7 +93,6 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
           </Pressable>
         </>}
 
-        {!!error && <Notice tone="error" role="alert">{error}</Notice>}
 
         {entry !== 'choose' && <Button style={{marginTop: spacing.lg}} label={remote ? 'Pair with exam' : 'Connect to laptop'} disabled={!ready} loading={busy} onPress={pair}
           accessibilityHint={consent ? undefined : 'Tick the agreement first'}/>}
