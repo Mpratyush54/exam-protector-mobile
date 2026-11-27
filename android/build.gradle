@@ -18,4 +18,15 @@ buildscript {
     }
 }
 
+allprojects {
+    repositories {
+        // LiveKit's audio routing helper (com.github.davidliu:audioswitch) is only on
+        // JitPack. Limit JitPack to that group so nothing else resolves from it.
+        maven {
+            url "https://jitpack.io"
+            content { includeGroup "com.github.davidliu" }
+        }
+    }
+}
+
 apply plugin: "com.facebook.react.rootproject"

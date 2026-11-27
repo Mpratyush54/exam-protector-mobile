@@ -7,6 +7,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
+import org.phoneproctor.companion.media.PhoneMediaModule
+import org.phoneproctor.companion.media.PhoneMediaPreviewManager
 
 class ScreenAwakeModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   override fun getName() = "ScreenAwake"
@@ -19,6 +21,6 @@ class ScreenAwakeModule(context: ReactApplicationContext) : ReactContextBaseJava
   }
 }
 class ScreenAwakePackage : ReactPackage {
-  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(ScreenAwakeModule(context), EvidenceImageModule(context))
-  override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
+  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(ScreenAwakeModule(context), EvidenceImageModule(context), PhoneMediaModule(context))
+  override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = listOf(PhoneMediaPreviewManager())
 }
