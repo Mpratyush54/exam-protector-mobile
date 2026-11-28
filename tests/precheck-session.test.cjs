@@ -135,7 +135,8 @@ test('409 on start refreshes the list and returns a message', async () => {
 test('failed steps offer a retry while attempts remain, then only staff review', () => {
   assert.equal(P.canStart(step('placement', 'failed', 1)), true);
   same(P.stepChip(step('placement', 'failed', 1)), ['error', 'Redo']);
-  assert.match(P.stepMessage(step('placement', 'failed', 1, {message: 'No screen code was visible.'})), /^No screen code was visible\. Try again\. 2 tries left\.$/);
+  assert.equal(P.stepMessage(step('placement', 'failed', 1, {message: 'No screen code was visible.'})), 'No screen code was visible.', 'the server text alone (#12)');
+  assert.match(P.stepMessage(step('placement', 'failed', 1)), /^Try again\. 2 tries left\.$/);
   assert.match(P.stepMessage(step('placement', 'failed', 2)), /1 try left/);
   assert.equal(P.canStart(step('placement', 'failed', 3)), false);
   same(P.stepChip(step('placement', 'failed', 3)), ['warn', 'Needs review']);

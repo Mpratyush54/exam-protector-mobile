@@ -18,10 +18,10 @@ export default function HelpScreen() {
     <LargeTitle title="Help" subtitle="How to set up your phone and what to expect during the exam."/>
     <Section title="Before your exam">
       <Row multiline icon={RotateCw} iconColor={t.icon.blue} title="Room scan" detail="Slowly turn the phone all the way around the room, including under your desk, so the room can be seen."/>
-      <Row multiline icon={Armchair} iconColor={t.icon.orange} title="Desk and lap" detail="Show the whole desk surface, then your lap, for about 10 to 15 seconds."/>
+      <Row multiline icon={Armchair} iconColor={t.icon.orange} title="Desk and floor" detail="Show your whole desk and the floor around it, for about 10 to 15 seconds."/>
       <Row multiline icon={Ear} iconColor={t.icon.purple} title="Ear check" detail="Hold the phone at your side and turn your head left, then right, so both ears can be seen."/>
-      <Row multiline icon={SquareDashed} iconColor={t.icon.red} title="Phone placement" detail="Place the phone where it sees you, your keyboard and your laptop screen, then take one photo. It is checked automatically."/>
-      <Row multiline icon={Archive} iconColor={t.icon.grey} title="Checks are recorded" detail="Live video is on while you do each check. The room scan, desk and lap check, ear check and phone placement are recorded on video and kept as evidence: by default for one year after the exam closes if your exam has a flag that was not cleared, otherwise for about 90 days."/>
+      <Row multiline icon={SquareDashed} iconColor={t.icon.red} title="Phone placement" detail="Place the phone where it sees you, your hands and your laptop screen, then take one photo. It is checked automatically."/>
+      <Row multiline icon={Archive} iconColor={t.icon.grey} title="Checks are recorded" detail="Live video is on while you do each check. The room scan, desk and floor check, ear check and phone placement are recorded on video and kept as evidence: by default for one year after the exam closes if your exam has a flag that was not cleared, otherwise for about 90 days."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.green} title="You may be asked to redo a check" detail="Invigilators see the results and may ask you to redo a check. You have up to three tries; after that your invigilator reviews it."/>
     </Section>
     <Section title="Placing your phone">
@@ -38,7 +38,7 @@ export default function HelpScreen() {
       <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair. Before the exam, live video is on only while you do a pre-exam check; after that, sharing starts when your invigilator starts the exam."/>
     </Section>
     <Section title="If you leave the app">
-      <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, locking the phone or turning off the screen stops live video and snapshots straight away."/>
+      <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, using split screen or a pop-up window, locking the phone or turning off the screen stops live video and snapshots straight away."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.orange} title="You will need a new code" detail="To share again, ask your invigilator for a new pairing code and pair from the Pair tab."/>
     </Section>
     <Section title="Pairing">

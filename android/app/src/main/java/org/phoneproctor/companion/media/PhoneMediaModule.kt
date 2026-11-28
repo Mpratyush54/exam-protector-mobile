@@ -16,6 +16,7 @@ import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.phoneproctor.companion.BuildConfig
 import org.phoneproctor.companion.MainActivity
+import org.phoneproctor.companion.WindowState
 
 /**
  * JavaScript API (interop layer, like ScreenAwake and EvidenceImage):
@@ -26,13 +27,19 @@ import org.phoneproctor.companion.MainActivity
  *   cameraMode {mode: dual|back-only-switching|back-only}
  *   trackPublished {name, sid, ...}
  *   error {code, message, fatal}
- *   glance {camera}, thermal {status, fps}
- * Publishing stops as soon as the activity is no longer visible (error code BACKGROUND).
+ *   glance {camera}, thermal {status, fps}, rotation {rotation}
+ *   error CAMERA_STALLED (not fatal) {camera, ageMs}: no frame for 3 s; the camera is being rebound
+ *   cameraRecovered {camera}: frames flow again after a rebind
+ *   trackUnpublished {reason, camera}: the rebind failed; tracks are down and the session restarts
+ *   cameraState {camera, state, error, critical}: CameraX reported a camera error
+ * Publishing stops as soon as the activity is no longer visible (error code BACKGROUND)
+ * or is shown in split screen or a pop-up window (error code MULTI_WINDOW).
  */
 class PhoneMediaModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   private val main = Handler(Looper.getMainLooper())
   private var engine: PhoneMediaEngine? = null
   private var callbacks: Application.ActivityLifecycleCallbacks? = null
+  private val multiWindowListener: (Boolean) -> Unit = { multi -> if (multi) leave("MULTI_WINDOW", "Live video stopped because the app was shown in split screen or a pop-up window.") }
 
   override fun getName() = NAME
 
@@ -77,6 +84,10 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
     val visible = (activity as? MainActivity)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
     if (!visible) {
       promise.reject("BACKGROUND", "Live video can only start while the app is open.")
+      return
+    }
+    if (activity?.isInMultiWindowMode == true) {
+      promise.reject("MULTI_WINDOW", "Live video cannot start in split screen or a pop-up window.")
       return
     }
     val fps = if (options.hasKey("fps")) options.getInt("fps").coerceIn(5, 30) else 15
@@ -156,11 +167,7 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
     val app = context.applicationContext as Application
     callbacks = object : Application.ActivityLifecycleCallbacks {
       override fun onActivityStopped(activity: Activity) {
-        if (activity !is MainActivity || engine?.running != true) return
-        engine?.stop(reason = "BACKGROUND")
-        send("error", mapOf("code" to "BACKGROUND", "message" to "Live video stopped because the app left the foreground.", "fatal" to true))
-        PhoneMediaService.stop(context)
-        unwatchActivity()
+        if (activity is MainActivity) leave("BACKGROUND", "Live video stopped because the app left the foreground.")
       }
       override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
       override fun onActivityStarted(activity: Activity) = Unit
@@ -169,9 +176,20 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
       override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
       override fun onActivityDestroyed(activity: Activity) = Unit
     }.also { app.registerActivityLifecycleCallbacks(it) }
+    WindowState.listeners += multiWindowListener
+  }
+
+  /** Main thread. Ends publishing because the student left the app (fatal for this session). */
+  private fun leave(code: String, message: String) {
+    if (engine?.running != true) return
+    engine?.stop(reason = code)
+    send("error", mapOf("code" to code, "message" to message, "fatal" to true))
+    PhoneMediaService.stop(context)
+    unwatchActivity()
   }
 
   private fun unwatchActivity() {
+    WindowState.listeners -= multiWindowListener
     val cb = callbacks ?: return
     callbacks = null
     (context.applicationContext as Application).unregisterActivityLifecycleCallbacks(cb)

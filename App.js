@@ -10,8 +10,9 @@ import LivePreview from './src/components/LivePreview';
 import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
-import {MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
-import {CHECKS_IDLE, PrecheckSession} from './src/services/PrecheckSession';
+import {CHECK_RETRY_MS, MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
+import {CHECKS_IDLE, PrecheckSession, liveVideoReady, pairPhoneAction} from './src/services/PrecheckSession';
+import {LEFT_SPLIT_SCREEN, LeaveDetector} from './src/services/LeaveDetector';
 import {recordConsent} from './src/services/Consent';
 import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
@@ -21,6 +22,15 @@ import {spacing, type, useTheme} from './src/theme';
 const LEFT_APP = 'Sharing stopped because you left the app or turned off the screen. Ask your invigilator for a new pairing code to continue.';
 const INITIAL_SNAPSHOT = {state: 'waiting', captureAllowed: false, connection: 'connected'};
 const SCAN_PERMISSION = 'Camera access is needed to scan the QR code. Allow camera access for Phone Proctor in Android Settings, or enter the code manually.';
+const SPLIT_SCREEN_PAIR = 'Close split screen or the pop-up window and open Phone Proctor full screen, then pair again.';
+/** The snapshot fallback always uses the back camera (the room and desk view); there is no switch. */
+const SNAPSHOT_CAMERA = 'back';
+/** pair_phone: wait this long after live video connects (the server sees the camera track), then complete it. */
+const PAIR_PHONE_DELAY_MS = 3000;
+/** A failed pair_phone is retried once per live connection, after this long. */
+const PAIR_PHONE_RETRY_MS = 15000;
+const WindowStateModule = Platform.OS === 'android' ? NativeModules.WindowState : null;
+const inMultiWindow = () => (WindowStateModule?.isInMultiWindowMode ? WindowStateModule.isInMultiWindowMode().then(Boolean).catch(() => false) : Promise.resolve(false));
 
 // Live video (LiveKit) through the native PhoneMedia module; snapshots are the fallback.
 function createMediaSession() {
@@ -65,7 +75,6 @@ function PhoneProctor() {
   const [state, setState] = useState('idle');
   const [error, setError] = useState('');
   const [address, setAddress] = useState('');
-  const [cameraType, setCameraType] = useState('front');
   const [snapshot,setSnapshot]=useState(INITIAL_SNAPSHOT);
   const [exam, setExam] = useState('waiting');
   const [lastStoredAt, setLastStoredAt] = useState(null);
@@ -92,6 +101,17 @@ function PhoneProctor() {
   const apiBaseRef = useRef('');
   const pairingController=useRef(null);
   const permissionFlow = useRef(false);
+  // True while one of the app's own dialogs is open: it takes window focus, which is not leaving the app.
+  const dialogOpen = useRef(false);
+  const leaveRef = useRef(null);
+  if (!leaveRef.current) leaveRef.current = new LeaveDetector({
+    active: () => currentState.current === 'connected',
+    expected: () => permissionFlow.current || dialogOpen.current,
+    onLeave: reason => stop('disconnected', reason),
+  });
+  // pair_phone: live connections seen, and the one on which a failed pairing was last retried.
+  const [liveConnections, setLiveConnections] = useState(0);
+  const pairRetriedOn = useRef(-1);
   const generation = useRef(0);
   const mounted = useRef(true);
   const currentState = useRef(state);
@@ -106,6 +126,7 @@ function PhoneProctor() {
     pairingController.current?.abort();
     PhoneSession.stop();
     precheckRef.current.stop();
+    leaveRef.current?.reset();
     checkOpenRef.current = false;
     mediaRef.current.stop('stopped');
     // Best effort (2 s timeout): tell the server this phone stopped sharing
@@ -129,15 +150,22 @@ function PhoneProctor() {
       // Permission dialogs move the activity to the background; they are part
       // of pairing, not the student leaving. Only a real background after
       // pairing ends sharing ('inactive' is transient).
+      if (next === 'active' && currentState.current === 'connected') inMultiWindow().then(multi => leaveRef.current.multiWindow(multi));
       if (next !== 'background' || permissionFlow.current) return;
       if (currentState.current === 'connected') leaveIfBackgrounded();
     });
-    return () => { mounted.current = false; sub.remove(); stop(); };
+    // Android: window focus. Another window in front (a pop-up app, a bubble,
+    // the notification shade) for longer than the grace period ends sharing.
+    const blur = AppState.addEventListener('blur', () => leaveRef.current.focus(false));
+    const focus = AppState.addEventListener('focus', () => leaveRef.current.focus(true));
+    // Split screen or a pop-up window ends sharing straight away.
+    const windowSub = WindowStateModule ? new NativeEventEmitter(WindowStateModule).addListener('WindowStateEvent', event => leaveRef.current.multiWindow(!!event?.multiWindow)) : null;
+    return () => { mounted.current = false; sub.remove(); blur.remove(); focus.remove(); windowSub?.remove(); stop(); };
   }, []);
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
-    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current});
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraFacing:SNAPSHOT_CAMERA,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current});
     return ()=>PhoneSession.stop();
   }, [active]);
 
@@ -152,9 +180,35 @@ function PhoneProctor() {
   function openPrecheck(step) {
     if (!active || !credentialRef.current) return;
     checkOpenRef.current = true;
-    mediaRef.current.ensure({apiBase: apiBaseRef.current, credential: credentialRef.current});
+    mediaRef.current.ensure({apiBase: apiBaseRef.current, credential: credentialRef.current, eager: true});
     setOpenCheck(step);
   }
+  // While a check is open, keep trying to get live video: the video checks cannot start without it.
+  useEffect(() => {
+    if (!openCheck || !active) return undefined;
+    const id = setInterval(() => {
+      if (checkOpenRef.current && credentialRef.current) mediaRef.current.ensure({apiBase: apiBaseRef.current, credential: credentialRef.current, eager: true});
+    }, CHECK_RETRY_MS);
+    return () => clearInterval(id);
+  }, [openCheck, active]);
+
+  // pair_phone: once live video is connected (the server then sees the phone's
+  // camera track), start and complete it. Idempotent; a 409 (for example the
+  // server already passed it) is fine. A failed pairing is retried at most once
+  // per live connection so a slow camera webhook cannot use up every attempt.
+  const liveReady = active && liveVideoReady(media);
+  useEffect(() => { if (liveReady) setLiveConnections(n => n + 1); }, [liveReady]);
+  const pairStep = checks.steps.find(x => x.step === 'pair_phone') || null;
+  useEffect(() => {
+    if (!liveReady || pairPhoneAction(pairStep) === 'none') return undefined;
+    const failed = pairStep.state === 'failed';
+    if (failed && pairRetriedOn.current === liveConnections) return undefined;
+    const id = setTimeout(() => {
+      if (failed) pairRetriedOn.current = liveConnections;
+      precheckRef.current.pairPhone().then(result => { if (__DEV__ && !result.ok) console.warn(`pair_phone: ${result.message}`); });
+    }, failed ? PAIR_PHONE_RETRY_MS : PAIR_PHONE_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [liveReady, liveConnections, pairStep?.state, pairStep?.attempt]);
   const closePrecheck = useCallback(() => {
     checkOpenRef.current = false;
     setOpenCheck(null);
@@ -181,6 +235,8 @@ function PhoneProctor() {
         setPermissionNotice(checked.notice);
       }
       if (attempt !== generation.current) return;
+      if (await inMultiWindow()) throw new Error(SPLIT_SCREEN_PAIR);
+      if (attempt !== generation.current) return;
       apiBaseRef.current=target;
       setAddress(target);setSnapshot(INITIAL_SNAPSHOT);setExam('waiting');setLastStoredAt(null);setState('connecting');
       pairingController.current=new AbortController();
@@ -194,6 +250,8 @@ function PhoneProctor() {
         .then(result=>{if(__DEV__&&result!=='recorded')console.warn(`Consent record: ${result}`);});
       // The student left the app while the pairing request was in flight.
       if(AppState.currentState==='background'){stop('disconnected',LEFT_APP);return;}
+      if(await inMultiWindow()){stop('disconnected',LEFT_SPLIT_SCREEN);return;}
+      if(attempt!==generation.current)return;
       setState('connected');
     } catch (e) { if (attempt === generation.current) stop('failed', pairingFailure(e)); }
   }
@@ -202,7 +260,12 @@ function PhoneProctor() {
     if (!mounted.current) return;
     setSnapshot(v => ({...v, state: 'error', message: 'The camera reported an error. Retrying; if this continues, stop sharing and ask your invigilator for help.'}));
   };
-  const changeCamera = () => Alert.alert('Change camera view?', 'Images from the new view will be sent to the exam server, where your invigilator can see them.', [{text:'Cancel',style:'cancel'},{text:'Change camera',onPress:()=>setCameraType(v=>v==='front'?'back':'front')}]);
+  // The app's own dialogs take window focus; that is not the student leaving the app.
+  function confirm(title, message, buttons) {
+    const closed = () => { dialogOpen.current = false; leaveRef.current.recheck(); };
+    dialogOpen.current = true;
+    Alert.alert(title, message, buttons.map(b => ({...b, onPress: () => { closed(); b.onPress?.(); }})), {cancelable: true, onDismiss: closed});
+  }
   // Pairing links (QR code scanned in-app, or phoneproctor://pair opened by the
   // camera app) only fill the form; the student still reviews, consents and pairs.
   function applyPairingUri(text) {
@@ -236,7 +299,7 @@ function PhoneProctor() {
     if (!mounted.current) return;
     setError(''); setScanning(true);
   }
-  const confirmStop = () => Alert.alert('Stop sharing?', 'Live video and camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
+  const confirmStop = () => confirm('Stop sharing?', 'Live video and camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
 
   function openSelfTest(link) {
     if (!__DEV__ || ['connected','connecting','permissions'].includes(currentState.current)) return;
@@ -251,12 +314,12 @@ function PhoneProctor() {
     paired: devPreview.paired, snapshot: devPreview.snapshot, connection: devPreview.connection || 'connected', exam: devPreview.exam, media: devPreview.media || MEDIA_OFF,
     lastStoredAt: devPreview.stored ? new Date(2026, 10, 28, 14, 32, 5) : null, error: devPreview.error || '', address: devPreview.paired ? 'https://exam.example.edu' : '',
     preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
-    onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
+    onStop: () => setPreviewIndex(0),
   } : {
     paired: active, snapshot, connection, exam, lastStoredAt, error, address, media, permissionNotice,
     // Exactly one owner of the camera: the live stream (native) or the snapshot view.
-    preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
-    onStop: confirmStop, onChangeCamera: changeCamera,
+    preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={SNAPSHOT_CAMERA} onError={onCameraError}/> : null,
+    onStop: confirmStop,
   };
   const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state) || (liveVideo && media.state === 'reconnecting'));
   const tabs = [
@@ -280,7 +343,7 @@ function PhoneProctor() {
     <View style={{height: insets.top}}/>
     <View style={[s.body, {marginLeft: insets.left, marginRight: insets.right}]}>
       <View style={s.fill} {...(shown('status') ? {} : hidden)}>
-        <StatusScreen {...statusProps} cameraType={cameraType} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} onOpenCheck={openPrecheck}/>
+        <StatusScreen {...statusProps} cameraType={SNAPSHOT_CAMERA} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} onOpenCheck={openPrecheck}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
         <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>

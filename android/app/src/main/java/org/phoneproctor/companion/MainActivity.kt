@@ -1,5 +1,6 @@
 package org.phoneproctor.companion
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.WindowManager
 
@@ -14,6 +15,18 @@ class MainActivity : ReactActivity() {
     // Block screenshots and the recents thumbnail in release and preview builds.
     // Only a preview built for UI review with -P reviewScreenshots allows them.
     if (!BuildConfig.DEBUG && !BuildConfig.REVIEW_SCREENSHOTS) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    WindowState.update(isInMultiWindowMode)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    WindowState.update(isInMultiWindowMode)
+  }
+
+  /** Split screen or a pop-up window: sharing ends (PhoneMedia stops, the app unpairs). */
+  override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+    super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+    WindowState.update(isInMultiWindowMode)
   }
 
   /**

@@ -130,7 +130,8 @@ export class PhoneSession {
     // media: optional PhoneMediaSession. When it owns the camera (live video), the
     // loop keeps polling phone-status but takes no snapshots.
     // keepMedia: optional () => boolean, true while a pre-exam check is on screen.
-    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia} = options;
+    // cameraFacing: the snapshot camera ('back' or 'front'), sent with each snapshot.
+    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia, cameraFacing = 'back'} = options;
     this.onCleanupFailure = onTerminal;
     if (this.cleanupFailed) { onTerminal(CLEANUP_FAILED); return; }
     const generation = this.generation;
@@ -233,7 +234,7 @@ export class PhoneSession {
         if (!current()) return;
         let upload;
         try {
-          upload = await request(`${base}/phone-snapshots`, {method: 'POST', headers, body: JSON.stringify({content_type: 'image/jpeg', sha256, data_base64})});
+          upload = await request(`${base}/phone-snapshots`, {method: 'POST', headers, body: JSON.stringify({content_type: 'image/jpeg', sha256, data_base64, camera: cameraFacing === 'front' ? 'front' : 'back'})});
           serverFailures = 0;
         } catch (error) {
           if (current()) serverUnreachable(error);
