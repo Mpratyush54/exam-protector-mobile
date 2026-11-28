@@ -12,7 +12,8 @@ import {spacing, useTheme} from '../theme';
 // that starts at a flag (never before it) and the frame that raised the flag;
 // retention one year for an exam with a flag that was not cleared, about 90 days
 // otherwise (defaults); leaving ends sharing, as does the notification shade held
-// down for more than 15 seconds (LeaveDetector.BLUR_GRACE_MS, PairScreen LEAVING).
+// down for more than 15 seconds (LeaveDetector.BLUR_GRACE_MS, PairScreen LEAVING)
+// or about 30 seconds away in any 2 minutes (LeaveDetector.AWAY_BUDGET_MS, #14).
 export default function HelpScreen() {
   const t = useTheme();
   return <ScrollView contentContainerStyle={s.content}>
@@ -42,7 +43,7 @@ export default function HelpScreen() {
     </Section>
     <Section title="If you leave the app">
       <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, using split screen or a pop-up window, locking the phone or turning off the screen stops live video and snapshots straight away."/>
-      <Row multiline icon={BellRing} iconColor={t.icon.orange} title="Notifications and other windows" detail="Pulling down notifications for more than 15 seconds stops sharing, as does any other window or app kept in front of Phone Proctor for that long. A quick look at a notification is fine."/>
+      <Row multiline icon={BellRing} iconColor={t.icon.orange} title="Notifications and other windows" detail="Pulling down notifications for more than 15 seconds stops sharing, as does any other window or app kept in front of Phone Proctor for that long. A quick look at a notification is fine, but short looks add up: about 30 seconds away in any 2 minutes also stops sharing."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.orange} title="You will need a new code" detail="To share again, ask your invigilator for a new pairing code and pair from the Pair tab."/>
     </Section>
     <Section title="Pairing">
