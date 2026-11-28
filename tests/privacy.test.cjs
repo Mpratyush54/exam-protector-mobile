@@ -62,10 +62,14 @@ test('consent and help disclose live video, both cameras, live viewing and what 
   const help = fs.readFileSync(require.resolve('../src/screens/HelpScreen.js'), 'utf8');
   const consent = /export const CONSENT = '([^']+)'/.exec(pair)[1];
   for (const phrase of [/live video from the back camera/, /front camera/, /random times/, /Invigilators can see them live/, /not recorded except short clips around flagged moments and the start-of-exam checks/, /snapshots are stored/]) assert.match(consent, phrase);
-  for (const phrase of [/stream live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded\. Only short clips around moments flagged for review and the start-of-exam checks are stored\./]) assert.match(help, phrase);
+  for (const phrase of [/stream live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded, except for the checks before the exam and when an automatic check flags a moment/]) assert.match(help, phrase);
+  // #107 / #115: help says exactly what is recorded: clips start at the flag, stills of the flag, and how long it is all kept.
+  for (const phrase of [/short clip \(usually 30 seconds, at most 2 minutes\) that starts at the flag/, /Nothing before the flag is recorded/, /kept as a still photo/,
+    /room scan, desk and lap check, ear check and phone placement are recorded on video/, /one year after the exam closes/, /about 90 days/, /appeal or a legal reason/]) assert.match(help, phrase);
+  assert.doesNotMatch(help, /clips around moments flagged/, 'clips never cover the time before a flag');
   // Pre-exam checks: consent and help say live video runs for checks and that they are recorded and may be redone.
   assert.match(consent, /Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded\./);
-  for (const phrase of [/Before your exam/, /recorded and kept as evidence according to your institution's policy/, /may ask you to redo a check/, /live video is on only while you do a pre-exam check/]) assert.match(help, phrase);
+  for (const phrase of [/Before your exam/, /recorded on video and kept as evidence/, /may ask you to redo a check/, /live video is on only while you do a pre-exam check/]) assert.match(help, phrase);
   const app = fs.readFileSync(require.resolve('../App.js'), 'utf8');
   // Consent (#104): the server's notice text is shown verbatim and gates Pair; the record is sent after pairing.
   assert.match(pair, /fetchConsentNotices\(/);

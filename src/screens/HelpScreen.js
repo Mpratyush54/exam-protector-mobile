@@ -1,13 +1,17 @@
 import React from 'react';
 import {ScrollView, StyleSheet} from 'react-native';
-import {Archive, Armchair, BatteryCharging, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
+import {Archive, Armchair, BatteryCharging, CalendarClock, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
 import {LargeTitle, Row, Section} from '../components/ui';
 import {spacing, useTheme} from '../theme';
 
-// Plain-language guidance. Keep it accurate and consistent with the consent on
-// the Pair screen: live video (back camera, and front camera at the same time or
-// in short random views) or silent random snapshots; invigilators see them live;
-// only clips around flags and the start-of-exam checks are kept; leaving ends sharing.
+// Plain-language guidance. Keep it accurate and consistent with the consent the
+// exam server publishes (phone.live_video.v2, phone.snapshot.v1) and shows on the
+// Pair screen: live video (back camera, and front camera at the same time or in
+// short random views) or silent random snapshots; invigilators see them live; what
+// is recorded is the room scan, desk check, ear check and placement, a short clip
+// that starts at a flag (never before it) and the frame that raised the flag;
+// retention one year for an exam with a flag that was not cleared, about 90 days
+// otherwise (defaults); leaving ends sharing.
 export default function HelpScreen() {
   const t = useTheme();
   return <ScrollView contentContainerStyle={s.content}>
@@ -17,7 +21,7 @@ export default function HelpScreen() {
       <Row multiline icon={Armchair} iconColor={t.icon.orange} title="Desk and lap" detail="Show the whole desk surface, then your lap, for about 10 to 15 seconds."/>
       <Row multiline icon={Ear} iconColor={t.icon.purple} title="Ear check" detail="Hold the phone at your side and turn your head left, then right, so both ears can be seen."/>
       <Row multiline icon={SquareDashed} iconColor={t.icon.red} title="Phone placement" detail="Place the phone where it sees you, your keyboard and your laptop screen, then take one photo. It is checked automatically."/>
-      <Row multiline icon={Archive} iconColor={t.icon.grey} title="Checks are recorded" detail="Live video is on while you do each check. The room scan and the other checks are recorded and kept as evidence according to your institution's policy."/>
+      <Row multiline icon={Archive} iconColor={t.icon.grey} title="Checks are recorded" detail="Live video is on while you do each check. The room scan, desk and lap check, ear check and phone placement are recorded on video and kept as evidence: by default for one year after the exam closes if your exam has a flag that was not cleared, otherwise for about 90 days."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.green} title="You may be asked to redo a check" detail="Invigilators see the results and may ask you to redo a check. You have up to three tries; after that your invigilator reviews it."/>
     </Section>
     <Section title="Placing your phone">
@@ -29,7 +33,8 @@ export default function HelpScreen() {
       <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail="While your exam runs, the phone may stream live video from its back camera, and from its front camera too: on phones that can use both cameras at once, both are shared all the time; on other phones the front camera is shown for a few seconds at random times. No audio is collected, and motion data (used only to guide the room scan) never leaves the phone."/>
       <Row multiline icon={Camera} iconColor={t.icon.blue} title="Snapshots if live video is off" detail="If your exam does not use live video, or it cannot connect, the phone takes camera images silently at random times, a few seconds apart, instead."/>
       <Row multiline icon={Eye} iconColor={t.icon.orange} title="Who sees them" detail="Video and images are sent to your exam server, where your invigilators can see them live."/>
-      <Row multiline icon={Archive} iconColor={t.icon.purple} title="What is kept" detail="Live video is not recorded. Only short clips around moments flagged for review and the start-of-exam checks are stored. Snapshots, when used instead, are stored with your exam."/>
+      <Row multiline icon={Archive} iconColor={t.icon.purple} title="What is kept" detail="Live video is not recorded, except for the checks before the exam and when an automatic check flags a moment: then the phone's camera is recorded in a short clip (usually 30 seconds, at most 2 minutes) that starts at the flag. Nothing before the flag is recorded. The camera frame that raised the flag is also kept as a still photo. Snapshots, when used instead of live video, are stored with your exam."/>
+      <Row multiline icon={CalendarClock} iconColor={t.icon.green} title="How long it is kept" detail="By default, recordings, stills and snapshots of an exam with a flag that was not cleared are kept for one year after the exam closes; the rest are deleted about 90 days after the exam closes. Your institution may set other periods, and may keep evidence longer for an appeal or a legal reason."/>
       <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair. Before the exam, live video is on only while you do a pre-exam check; after that, sharing starts when your invigilator starts the exam."/>
     </Section>
     <Section title="If you leave the app">
