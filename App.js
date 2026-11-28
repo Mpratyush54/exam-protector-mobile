@@ -337,10 +337,12 @@ function PhoneProctor() {
     if (!mounted.current) return;
     setSnapshot(v => ({...v, state: 'error', message: 'The camera reported an error. Retrying; if this continues, stop sharing and ask your invigilator for help.'}));
   };
-  // The app's own dialogs take window focus; that is not the student leaving the app.
+  // The app's own dialogs take window focus; that is not the student leaving the app,
+  // for a few seconds per dialog (#15): longer counts toward the rolling away budget.
   function confirm(title, message, buttons) {
     const closed = () => { dialogOpen.current = false; leaveRef.current.recheck(); };
     dialogOpen.current = true;
+    leaveRef.current.dialogOpened();
     Alert.alert(title, message, buttons.map(b => ({...b, onPress: () => { closed(); b.onPress?.(); }})), {cancelable: true, onDismiss: closed});
   }
   // Pairing links (QR code scanned in-app, or phoneproctor://pair opened by the
