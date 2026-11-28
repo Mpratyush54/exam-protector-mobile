@@ -87,7 +87,7 @@ scripted verdicts via `VERDICTS`, `/mock/redo?step=...` for a staff redo, `/mock
 | --- | --- | --- | --- | --- | --- |
 | `debug` | Metro | yes | no | development key | allowed |
 | `preview` | bundled | no | yes | development key (review only) | blocked unless built with `-P reviewScreenshots` |
-| `release` | bundled | no | yes | upload key from the environment; fails without it | blocked (`FLAG_SECURE`) |
+| `release` | bundled | no | yes | upload key from the environment; without it the development key and a `-devsigned` version (strict mode fails instead) | blocked (`FLAG_SECURE`) |
 
 ### Preview (review) APK
 
@@ -119,11 +119,36 @@ cd android
 .\gradlew.bat assembleRelease  # signed APK
 ```
 
-If any value is missing, or the keystore file does not exist, every release assemble/bundle/package/install task fails before running and names the missing values. (Verified both ways: without the variables `assembleRelease` fails with that message; with a throwaway keystore passed through the environment it produced a minified APK signed by that key, which launched on the 16 KB emulator.) Release never falls back to the debug key. Keystores (`*.jks`, `*.p12`, `*.key`) are git-ignored.
+If any value is missing, or the keystore file does not exist, release falls back to the **development key**: Gradle prints a warning naming the missing values and the APK's version name gets the suffix `-devsigned` (for example `0.2.0-devsigned`). Such a build is for local testing only; never distribute it (Play rejects debug-signed uploads anyway). For store builds and CI, set `PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true` (environment variable or Gradle property): then a missing value fails every release assemble/bundle/package/install task before it runs. Keystores (`*.jks`, `*.p12`, `*.key`) are git-ignored.
+
+#### Creating the upload keystore
+
+Do this once, on the owner's machine, outside this repository. Keep the keystore and both passwords in a password manager and a second offline backup: with Play App Signing, a lost upload key can be reset through Play support, but it takes days.
+
+```powershell
+# keytool ships with the JDK (for example C:\Program Files\Eclipse Adoptium\jdk-17...\bin).
+New-Item -ItemType Directory -Force "$env:USERPROFILE\keys" | Out-Null
+keytool -genkeypair -v -storetype PKCS12 `
+  -keystore "$env:USERPROFILE\keys\phone-proctor-upload.p12" `
+  -alias phone-proctor-upload -keyalg RSA -keysize 4096 -validity 10000 `
+  -dname "CN=Phone Proctor, O=<organisation>, C=<country code>"
+```
+
+keytool asks for the keystore password (with PKCS12 the key password is the same). Then add to `%USERPROFILE%\.gradle\gradle.properties` (not the project's `android/gradle.properties`):
+
+```properties
+PHONE_PROCTOR_UPLOAD_STORE_FILE=C:/Users/<you>/keys/phone-proctor-upload.p12
+PHONE_PROCTOR_UPLOAD_STORE_PASSWORD=<password>
+PHONE_PROCTOR_UPLOAD_KEY_ALIAS=phone-proctor-upload
+PHONE_PROCTOR_UPLOAD_KEY_PASSWORD=<password>
+PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true
+```
+
+On CI, pass the same names as secret environment variables and decode the keystore from a secret into a temporary file. Check the result with `keytool -list -v -keystore <file>` and, after a build, `apksigner verify --print-certs app-release.apk` (from the SDK build-tools): the certificate must be the upload key, not `CN=Android Debug`. Enroll the app in Play App Signing at the first upload.
 
 ### Application ID
 
-The application ID and Kotlin package are `org.phoneproctor.companion` (the desktop app uses `org.phoneproctor.exam`, the probe `org.phoneproctor.probe`). **This ID is a placeholder: the owner must confirm it before the first Play upload**, because an application ID can never change once published. The launcher name is "Phone Proctor". Version: `versionCode 2`, `versionName 0.2.0`.
+The application ID and Kotlin package are `org.phoneproctor.companion` (the desktop app uses `org.phoneproctor.exam`, the probe `org.phoneproctor.probe`). The owner confirmed this ID on 2026-11-28; it can never change once the app is published. The launcher name is "Phone Proctor". Version: `versionCode 2`, `versionName 0.2.0`.
 
 ## 16 KB page size
 
@@ -155,7 +180,6 @@ This checkout is **not approved for production exams** until deployment and phys
 Required before launch:
 
 - Deploy the HTTPS API with private evidence storage and persistent server secrets; verify phone enrollment, revoked credentials and server-verified media storage on the deployed stack.
-- Confirm the application ID `org.phoneproctor.companion` before the first Play upload.
 - Provision the upload key outside the repository (see Release signing) and enroll in Play App Signing.
 - Complete a physical device test (including a 16 KB page-size device or emulator) of permission denial, camera failures, bad network, server restart, background/resume, disconnect cleanup and retention of temporary capture files.
 - react-native-fs 2.20.0 is unmaintained and runs through React Native's legacy module interop; plan a move to a maintained file-system module.

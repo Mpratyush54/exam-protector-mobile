@@ -55,9 +55,15 @@ react {
 }
 
 /**
- * Release signing. Values come from environment variables or from Gradle
+ * Release signing (#2). Values come from environment variables or from Gradle
  * properties in ~/.gradle/gradle.properties (same names). Never commit them
  * or the keystore to this repository.
+ *
+ * When they are absent, release falls back to the development (debug) key so
+ * local release builds still work; such an APK gets the version suffix
+ * "-devsigned" and must never be distributed (Play rejects debug-signed
+ * uploads). Set PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true (environment or
+ * Gradle property) for store builds and CI: then missing values fail the build.
  */
 def signingValue = { String name ->
     def value = System.getenv(name) ?: (project.findProperty(name) as String)
@@ -76,15 +82,23 @@ if (releaseSigning.missing.isEmpty() && !file(releaseSigning.storeFile).isFile()
     releaseSigning.missing = ["PHONE_PROCTOR_UPLOAD_STORE_FILE (no file at ${releaseSigning.storeFile})"]
 }
 releaseSigning.ready = releaseSigning.missing.isEmpty()
+def requireReleaseSigning = (signingValue('PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING') ?: 'false').toBoolean()
 
-// Fail any release build clearly instead of producing an unsigned APK or
-// falling back to the debug key. Debug and preview builds are unaffected.
+// Without the upload key: fail when strict, otherwise warn loudly that the
+// release build is signed with the development key. Debug and preview builds
+// are unaffected.
 gradle.taskGraph.whenReady { graph ->
     def releaseTasks = graph.allTasks.findAll { it.project == project && it.name ==~ /(assemble|bundle|package|install|sign)Release.*/ }
     if (!releaseTasks.isEmpty() && !releaseSigning.ready) {
-        throw new GradleException("Release signing is not configured. Set ${releaseSigning.missing.join(', ')} " +
-            "as environment variables or in ~/.gradle/gradle.properties (see docs/SETUP.md). " +
-            "Release builds never fall back to the debug key.")
+        def missing = releaseSigning.missing.join(', ')
+        if (requireReleaseSigning) {
+            throw new GradleException("Release signing is not configured. Set ${missing} " +
+                "as environment variables or in ~/.gradle/gradle.properties (see docs/SETUP.md). " +
+                "PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING is set, so the debug-key fallback is off.")
+        }
+        logger.warn("WARNING: release signing is not configured (missing ${missing}). " +
+            "This release build is signed with the DEVELOPMENT key and named -devsigned: " +
+            "do not distribute it or upload it to a store. See docs/SETUP.md.")
     }
 }
 
@@ -112,8 +126,8 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    // Placeholder application ID: the owner must confirm it before the first
-    // Play upload, because it can never change afterwards (docs/SETUP.md).
+    // Application ID confirmed by the owner (2026-11-28). It can never change
+    // once the app is published (docs/SETUP.md).
     namespace "org.phoneproctor.companion"
     defaultConfig {
         applicationId "org.phoneproctor.companion"
@@ -132,7 +146,7 @@ android {
     }
     signingConfigs {
         // Template development key (git-ignored). Used by debug and preview
-        // builds only; release never falls back to it.
+        // builds, and by release only when the upload key is not configured.
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -155,8 +169,12 @@ android {
         release {
             debuggable false
             // Upload key from the environment or ~/.gradle/gradle.properties,
-            // never from this repository. Missing values fail the build (below).
-            signingConfig releaseSigning.ready ? signingConfigs.release : null
+            // never from this repository. Without it: development key, marked
+            // -devsigned (or a failed build with PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING).
+            signingConfig releaseSigning.ready ? signingConfigs.release : signingConfigs.debug
+            if (!releaseSigning.ready) {
+                versionNameSuffix "-devsigned"
+            }
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
