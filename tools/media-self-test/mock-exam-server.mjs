@@ -14,6 +14,9 @@
 //   VERDICTS="room_scan=pass;desk_sweep=review;ear_check=review;placement=fail,pass"
 // (that is the default). Helpers: /mock/state?state=IN_EXAM, /mock/redo?step=desk_sweep,
 // /mock/checks (dump). Placement stills are written to STILLS_DIR (default artifacts/mock-stills).
+// pair_phone: the app starts and completes it once live video is connected; it passes
+// when a media token was issued (the real server checks the phone camera track is live).
+// PAIR_AUTO=1 instead passes it when the token is issued (the server-side auto-pass).
 import {createServer} from 'node:http';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -26,6 +29,7 @@ const session = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
 const device = randomUUID();
 const secret = randomBytes(16).toString('hex');
 let state = process.env.STATE || 'READY';
+let mediaIssued = false;
 const verdictDelay = Number(process.env.VERDICT_DELAY_MS || 2500);
 const stillsDir = process.env.STILLS_DIR || 'artifacts/mock-stills';
 const script = {};
@@ -90,9 +94,10 @@ createServer((req, res) => {
     const [, step, action] = check;
     const c = checks[step];
     if (!c) return send(res, 404, {error: 'unknown step'});
-    if (c.performed_on !== 'phone' || step === 'pair_phone') return send(res, 403, {error: 'This step is not performed on the phone.'});
+    if (c.performed_on !== 'phone') return send(res, 403, {error: 'This step is not performed on the phone.'});
     if (state !== 'READY') return send(res, 409, {error: 'Checks can only run before the exam starts.'});
     if (action === 'start') {
+      if (c.state === 'passed') return send(res, 409, {code: 'CONFLICT', error: 'This step has already passed.'});
       if (c.state === 'failed' && c.attempt < 3) { c.attempt++; c.state = 'pending'; }
       if (!['pending', 'in_progress'].includes(c.state)) return send(res, 409, {error: `This check is ${c.state.replace('_', ' ')}.`});
       c.state = 'in_progress'; c.message = ''; c.startedAt = new Date().toISOString();
@@ -110,14 +115,19 @@ createServer((req, res) => {
         console.log(new Date().toISOString(), 'still', file, jpeg.length, 'bytes', jpeg[0] === 0xff && jpeg[1] === 0xd8 ? 'JPEG' : 'NOT JPEG');
       }
       console.log(new Date().toISOString(), 'complete', step, 'window', c.startedAt, '->', new Date().toISOString(), 'still', !!body.still_base64);
+      if (step === 'pair_phone') {
+        Object.assign(c, mediaIssued ? {state: 'passed', message: ''} : {state: 'failed', message: 'This did not work. Try again.'});
+        console.log(new Date().toISOString(), 'verdict pair_phone attempt', c.attempt, '->', c.state);
+        return send(res, 200, {step, state: c.state});
+      }
       c.state = 'submitted';
       setTimeout(() => verdict(step), verdictDelay);
       return send(res, 200, {step, state: c.state});
     });
   }
-  if (path.endsWith('/media/token') && mode === 'livekit' && ['READY', 'IN_EXAM'].includes(state)) { checks.pair_phone.state = 'passed'; }
+  if (path.endsWith('/media/token') && mode === 'livekit' && ['READY', 'IN_EXAM'].includes(state)) { mediaIssued = true; if (process.env.PAIR_AUTO === '1') checks.pair_phone.state = 'passed'; }
   if (path.endsWith('/media/token')) return mode === 'livekit' && ['READY', 'IN_EXAM'].includes(state) ? send(res, 200, {url: livekitUrl, room: 'exam-test', identity: `${session}:${device}:phone`, sources: ['camera'], ...token()}) : send(res, 409, {error: 'live media not allowed'});
   if (path.endsWith('/phone-unpair')) { res.writeHead(204); return res.end(); }
-  if (path.endsWith('/phone-snapshots')) return send(res, 201, {stored: true, asset_id: randomUUID(), received_at: new Date().toISOString()});
+  if (path.endsWith('/phone-snapshots')) return readBody(req).then(body => { console.log(new Date().toISOString(), 'snapshot camera', body?.camera); send(res, 201, {stored: true, asset_id: randomUUID(), received_at: new Date().toISOString()}); });
   send(res, 404, {error: 'not found'});
 }).listen(port, '127.0.0.1', () => console.log(`mock exam server on ${port}, session ${session}, mode ${mode}`));
