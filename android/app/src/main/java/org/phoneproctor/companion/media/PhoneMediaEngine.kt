@@ -4,12 +4,18 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.hardware.display.DisplayManager
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import android.view.Display
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
@@ -21,6 +27,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import io.livekit.android.AudioOptions
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
@@ -48,6 +56,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.VideoSink
@@ -99,6 +109,19 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   private var concurrent = false
   private var switchJob: Job? = null
   private var eventsJob: Job? = null
+  private var watchdogJob: Job? = null
+  /** Held while cameras are being (re)bound: a front-camera glance or a stall rebind. */
+  private val cameraLock = Mutex()
+  /** elapsedRealtime of the last (re)bind; frame age is measured from here at the earliest. */
+  private var watchSince = 0L
+  /** elapsedRealtime of the last camera state error (0: none since the last bind). */
+  private var cameraErrorAt = 0L
+  private val observedStates = mutableListOf<Pair<LiveData<CameraState>, Observer<CameraState>>>()
+
+  // Target rotation for the camera use cases: follows how the phone is held.
+  private var orientationListener: OrientationEventListener? = null
+  private var displayListener: DisplayManager.DisplayListener? = null
+  private var targetRotation = Surface.ROTATION_0
 
   private var thermalListener: Any? = null
   private var thermalSevere = false
@@ -118,6 +141,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     config = next
     latestToken = next.token
     registerThermal()
+    registerRotation()
     job = scope.launch { supervise(next) }
   }
 
@@ -130,6 +154,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     job = null
     teardown()
     unregisterThermal()
+    unregisterRotation()
     config = null
     latestToken = null
     if (emitState && wasActive) setState("disconnected", reason)
@@ -154,6 +179,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         emit("error", mapOf("code" to error.code, "message" to error.message, "fatal" to true))
         setState("disconnected", error.code)
         unregisterThermal()
+        unregisterRotation()
         config = null
         job = null
         return
@@ -219,6 +245,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     var mode = if (hasFront) "back-only-switching" else "back-only"
     if (cfg.preferDual && front != null && tryConcurrent(provider, owner, cfg, back, front)) mode = "dual"
     else bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA).also { backPreview = it }
+    watchSince = SystemClock.elapsedRealtime()
     if (!awaitFrames(back, FIRST_FRAME_TIMEOUT_MS)) throw MediaError("CAMERA_UNAVAILABLE", "The back camera did not start.", true)
 
     // Publish. The front track stays published (muted) in switching mode: unpublishing a
@@ -245,6 +272,9 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     if (mode == "back-only-switching") switchJob = scope.launch {
       try { glances(cfg, provider, owner) } catch (e: MediaError) { dropped.complete(e) }
     }
+    watchdogJob = scope.launch {
+      try { watchFrames(cfg, provider, owner, room) } catch (e: MediaError) { dropped.complete(e) }
+    }
 
     val error = dropped.await()
     throw error
@@ -267,15 +297,16 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     .build()
 
   private fun preview(capturer: SurfaceCapturer, size: Size, exact: Boolean) =
-    Preview.Builder().setResolutionSelector(selector(size, exact)).build().apply {
+    Preview.Builder().setResolutionSelector(selector(size, exact)).setTargetRotation(targetRotation).build().apply {
       setSurfaceProvider(ContextCompat.getMainExecutor(context), capturer.surfaceProvider(ContextCompat.getMainExecutor(context)))
     }
 
   private fun bindSingle(provider: ProcessCameraProvider, owner: SessionOwner, capturer: SurfaceCapturer, size: Size, selector: CameraSelector): Preview {
     val use = preview(capturer, size, exact = false)
-    try { provider.bindToLifecycle(owner, selector, use) } catch (e: Exception) {
+    val camera = try { provider.bindToLifecycle(owner, selector, use) } catch (e: Exception) {
       throw MediaError("CAMERA_UNAVAILABLE", "The camera could not be opened: ${e.message}", true)
     }
+    observeCameraState(camera.cameraInfo, owner, capturer.trackName)
     return use
   }
 
@@ -292,10 +323,13 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
       val backUse = preview(back, cfg.back, exact = true)
       val frontUse = preview(front, cfg.front, exact = true)
       try {
-        provider.bindToLifecycle(listOf(
+        val bound = provider.bindToLifecycle(listOf(
           ConcurrentCamera.SingleCameraConfig(b.cameraSelector, UseCaseGroup.Builder().addUseCase(backUse).build(), owner),
           ConcurrentCamera.SingleCameraConfig(f.cameraSelector, UseCaseGroup.Builder().addUseCase(frontUse).build(), owner),
         ))
+        bound.cameras.forEach { camera ->
+          observeCameraState(camera.cameraInfo, owner, if (camera.cameraInfo.lensFacing == CameraSelector.LENS_FACING_FRONT) FRONT_TRACK else BACK_TRACK)
+        }
         if (awaitFrames(back, FIRST_FRAME_TIMEOUT_MS) && awaitFrames(front, FIRST_FRAME_TIMEOUT_MS)) {
           backPreview = backUse; frontPreview = frontUse; concurrent = true
           return true
@@ -323,34 +357,190 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     val front = frontCapturer ?: return
     while (true) {
       delay(Random.nextLong(cfg.glanceMinMs, cfg.glanceMaxMs + 1))
-      val duration = Random.nextLong(GLANCE_SHOW_MIN_MS, GLANCE_SHOW_MAX_MS + 1)
-      backPreview?.let { provider.unbind(it) }
-      backPreview = null
-      backPublication?.muted = true
-      val frontUse = try { bindSingle(provider, owner, front, cfg.front, CameraSelector.DEFAULT_FRONT_CAMERA) } catch (e: MediaError) { null }
-      val showed = frontUse != null && awaitFrames(front, GLANCE_START_TIMEOUT_MS)
-      if (showed) {
-        frontPublication?.muted = false
-        activeTrack = frontTrack
-        emit("glance", mapOf("camera" to "front", "durationMs" to duration))
-        delay(duration)
-        frontPublication?.muted = true
-      }
-      frontUse?.let { provider.unbind(it) }
-      backPreview = bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA)
-      if (!awaitFrames(back, FIRST_FRAME_TIMEOUT_MS)) {
-        // Treated like a dropped connection: the supervisor restarts the session.
-        throw MediaError("CAMERA_UNAVAILABLE", "The back camera did not restart after a front camera view.", true)
-      }
-      backPublication?.muted = false
-      activeTrack = backTrack
-      emit("glance", mapOf("camera" to "back"))
+      val showed = cameraLock.withLock { glance(cfg, provider, owner, back, front) }
       if (!showed) {
         emit("error", mapOf("code" to "FRONT_CAMERA_FAILED", "message" to "The front camera did not start; continuing with the back camera only.", "fatal" to false))
         setCameraMode("back-only")
         return
       }
     }
+  }
+
+  /** One front-camera view, then back to the back camera. False if the front camera did not show. */
+  private suspend fun glance(cfg: Config, provider: ProcessCameraProvider, owner: SessionOwner, back: SurfaceCapturer, front: SurfaceCapturer): Boolean {
+    val duration = Random.nextLong(GLANCE_SHOW_MIN_MS, GLANCE_SHOW_MAX_MS + 1)
+    backPreview?.let { provider.unbind(it) }
+    backPreview = null
+    backPublication?.muted = true
+    val frontUse = try { bindSingle(provider, owner, front, cfg.front, CameraSelector.DEFAULT_FRONT_CAMERA) } catch (e: MediaError) { null }
+    frontPreview = frontUse
+    val showed = frontUse != null && awaitFrames(front, GLANCE_START_TIMEOUT_MS)
+    if (showed) {
+      frontPublication?.muted = false
+      activeTrack = frontTrack
+      emit("glance", mapOf("camera" to "front", "durationMs" to duration))
+      delay(duration)
+      frontPublication?.muted = true
+    }
+    frontUse?.let { provider.unbind(it) }
+    frontPreview = null
+    backPreview = bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA)
+    if (!awaitFrames(back, FIRST_FRAME_TIMEOUT_MS)) {
+      // Treated like a dropped connection: the supervisor restarts the session.
+      throw MediaError("CAMERA_UNAVAILABLE", "The back camera did not restart after a front camera view.", true)
+    }
+    backPublication?.muted = false
+    activeTrack = backTrack
+    watchSince = SystemClock.elapsedRealtime()
+    emit("glance", mapOf("camera" to "back"))
+    return showed
+  }
+
+  // ------------------------------------------------------------------ camera watchdog
+
+  /**
+   * Camera-stall watchdog. The capturer that should be streaming (both in dual
+   * mode, else the back camera) must deliver a frame at least every
+   * [STALL_MS] ([CAMERA_ERROR_STALL_MS] after a camera state error). A stall
+   * emits CAMERA_STALLED and rebinds the camera; if frames do not come back,
+   * every camera track is unpublished (the server then reports the phone's
+   * camera stream as lost) and the session ends with a retryable error, so the
+   * supervisor reconnects and publishes again only once the camera delivers.
+   */
+  private suspend fun watchFrames(cfg: Config, provider: ProcessCameraProvider, owner: SessionOwner, room: Room) {
+    while (true) {
+      delay(WATCHDOG_TICK_MS)
+      if (cameraLock.isLocked) continue // a glance is switching cameras and checks its own frames
+      val stalled = cameraLock.withLock {
+        val watched = if (concurrent) listOfNotNull(backCapturer, frontCapturer) else listOfNotNull(backCapturer)
+        val now = SystemClock.elapsedRealtime()
+        val limit = if (cameraErrorAt != 0L) CAMERA_ERROR_STALL_MS else STALL_MS
+        val late = watched.firstOrNull { now - maxOf(it.lastFrameAtMs, watchSince) > limit } ?: return@withLock null
+        val ageMs = now - maxOf(late.lastFrameAtMs, watchSince)
+        Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms; rebinding")
+        emit("error", mapOf("code" to "CAMERA_STALLED", "message" to "The camera stopped sending video. Restarting it.", "fatal" to false,
+          "camera" to late.trackName, "ageMs" to ageMs))
+        if (rebind(cfg, provider, owner)) {
+          Log.i(TAG, "camera recovered after rebind")
+          emit("cameraRecovered", mapOf("camera" to late.trackName))
+          null
+        } else late.trackName
+      } ?: continue
+      // Not recovered: take the tracks down now so the server sees the loss.
+      for (track in listOfNotNull(backTrack, frontTrack)) {
+        try { room.localParticipant.unpublishTrack(track, false) } catch (e: Exception) { Log.w(TAG, "unpublish: ${e.message}") }
+      }
+      Log.w(TAG, "camera did not recover; tracks unpublished")
+      emit("trackUnpublished", mapOf("reason" to "CAMERA_STALLED", "camera" to stalled))
+      throw MediaError("CAMERA_STALLED", "The camera stopped sending video and could not be restarted.", true)
+    }
+  }
+
+  /** Rebinds the cameras of the current mode; true when frames flow again. */
+  private suspend fun rebind(cfg: Config, provider: ProcessCameraProvider, owner: SessionOwner): Boolean {
+    val back = backCapturer ?: return false
+    cameraErrorAt = 0L
+    return try {
+      if (concurrent) {
+        val front = frontCapturer ?: return false
+        provider.unbindAll()
+        backPreview = null; frontPreview = null; concurrent = false
+        tryConcurrent(provider, owner, cfg, back, front)
+      } else {
+        backPreview?.let { provider.unbind(it) }
+        backPreview = null
+        backPreview = bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA)
+        awaitFrames(back, REBIND_TIMEOUT_MS)
+      }
+    } catch (e: MediaError) {
+      Log.w(TAG, "rebind failed: ${e.message}")
+      false
+    } finally {
+      watchSince = SystemClock.elapsedRealtime()
+    }
+  }
+
+  /** Reports camera state errors (camera turned off by the privacy toggle, in use, fatal) and shortens the stall limit. */
+  private fun observeCameraState(info: CameraInfo, owner: SessionOwner, trackName: String) {
+    val live = info.cameraState
+    if (observedStates.any { it.first === live }) return
+    val observer = Observer<CameraState> { state ->
+      val error = state.error ?: return@Observer
+      cameraErrorAt = SystemClock.elapsedRealtime()
+      Log.w(TAG, "camera state ${state.type} error ${error.code} (${error.type}) on $trackName")
+      emit("cameraState", mapOf("camera" to trackName, "state" to state.type.name, "error" to cameraErrorName(error.code),
+        "critical" to (error.type == CameraState.ErrorType.CRITICAL)))
+    }
+    live.observe(owner, observer)
+    observedStates += live to observer
+  }
+
+  private fun cameraErrorName(code: Int) = when (code) {
+    CameraState.ERROR_CAMERA_DISABLED -> "CAMERA_DISABLED"
+    CameraState.ERROR_CAMERA_FATAL_ERROR -> "CAMERA_FATAL_ERROR"
+    CameraState.ERROR_CAMERA_IN_USE -> "CAMERA_IN_USE"
+    CameraState.ERROR_MAX_CAMERAS_IN_USE -> "MAX_CAMERAS_IN_USE"
+    CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "DO_NOT_DISTURB_MODE_ENABLED"
+    CameraState.ERROR_STREAM_CONFIG -> "STREAM_CONFIG"
+    CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> "OTHER_RECOVERABLE_ERROR"
+    else -> "ERROR_$code"
+  }
+
+  // ------------------------------------------------------------------ rotation
+
+  /**
+   * Keeps the use cases' target rotation in step with how the phone is held,
+   * so frames (and the placement still) stay upright after the phone is turned.
+   * The activity handles orientation changes itself and is never recreated, so
+   * the rotation a Preview was built with would otherwise stay. Uses the device
+   * orientation (also right with auto-rotate off), else the display rotation.
+   */
+  private fun registerRotation() {
+    targetRotation = displayRotation()
+    if (orientationListener != null || displayListener != null) return
+    val orientation = object : OrientationEventListener(context) {
+      override fun onOrientationChanged(degrees: Int) {
+        if (degrees == ORIENTATION_UNKNOWN) return
+        val rotation = when (degrees) {
+          in 45 until 135 -> Surface.ROTATION_270
+          in 135 until 225 -> Surface.ROTATION_180
+          in 225 until 315 -> Surface.ROTATION_90
+          else -> Surface.ROTATION_0
+        }
+        applyRotation(rotation)
+      }
+    }
+    if (orientation.canDetectOrientation()) {
+      orientation.enable()
+      orientationListener = orientation
+      return
+    }
+    val displays = context.getSystemService(DisplayManager::class.java) ?: return
+    val listener = object : DisplayManager.DisplayListener {
+      override fun onDisplayChanged(displayId: Int) { if (displayId == Display.DEFAULT_DISPLAY) applyRotation(displayRotation()) }
+      override fun onDisplayAdded(displayId: Int) = Unit
+      override fun onDisplayRemoved(displayId: Int) = Unit
+    }
+    displays.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+    displayListener = listener
+  }
+
+  private fun unregisterRotation() {
+    orientationListener?.disable()
+    orientationListener = null
+    displayListener?.let { context.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(it) }
+    displayListener = null
+  }
+
+  private fun displayRotation(): Int =
+    context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+
+  /** Main thread. Each bound Preview passes the new rotation to its capturer as frame metadata. */
+  private fun applyRotation(rotation: Int) {
+    if (rotation == targetRotation) return
+    targetRotation = rotation
+    listOfNotNull(backPreview, frontPreview).forEach { it.targetRotation = rotation }
+    emit("rotation", mapOf("rotation" to rotation * 90))
   }
 
   private suspend fun awaitProvider(): ProcessCameraProvider = suspendCancellableCoroutine { continuation ->
@@ -402,6 +592,10 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   private fun teardown() {
     switchJob?.cancel(); switchJob = null
     eventsJob?.cancel(); eventsJob = null
+    watchdogJob?.cancel(); watchdogJob = null
+    observedStates.forEach { (live, observer) -> live.removeObserver(observer) }
+    observedStates.clear()
+    cameraErrorAt = 0L
     activeTrack = null
     // Stop the cameras first so nothing renders into surfaces being released.
     try { if (concurrent) provider?.unbindAll() else listOfNotNull(backPreview, frontPreview).forEach { provider?.unbind(it) } } catch (e: Exception) { Log.w(TAG, "unbind: ${e.message}") }
@@ -466,6 +660,8 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   fun diagnostics(): Map<String, Any?> = mapOf(
     "state" to state, "cameraMode" to cameraMode, "thermalSevere" to thermalSevere,
     "backFrames" to backCapturer?.deliveredFrames, "frontFrames" to frontCapturer?.deliveredFrames,
+    "backLastFrameAgeMs" to backCapturer?.lastFrameAtMs?.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it },
+    "targetRotation" to targetRotation * 90,
     "backResolution" to backCapturer?.resolution?.toString(), "frontResolution" to frontCapturer?.resolution?.toString(),
   )
 
@@ -479,6 +675,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     const val GLANCE_SHOW_MAX_MS = 5_000L
     const val GLANCE_START_TIMEOUT_MS = 3_000L
     const val FIRST_FRAME_TIMEOUT_MS = 8_000L
+    /** No frame for this long while streaming: the camera has stalled. */
+    const val STALL_MS = 3_000L
+    /** The same after a camera state error (privacy toggle, camera taken by another app). */
+    const val CAMERA_ERROR_STALL_MS = 1_000L
+    const val WATCHDOG_TICK_MS = 500L
+    const val REBIND_TIMEOUT_MS = 3_000L
     const val THERMAL_FPS = 10
     const val BACK_BITRATE = 1_200_000
     const val FRONT_BITRATE = 500_000

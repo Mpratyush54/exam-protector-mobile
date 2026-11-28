@@ -20,11 +20,15 @@ export const MIN_REFRESH_DELAY_MS = 10000;
 export const REFRESH_RETRY_MS = 30000;
 /** After a fallback to snapshots, try live video again after this long. */
 export const LIVE_RETRY_MS = 60000;
+/** While a pre-exam check is on screen, live video is retried this often instead. */
+export const CHECK_RETRY_MS = 5000;
 /** Time for the snapshot camera view to release the camera before streaming opens it. */
 export const CAMERA_HANDOFF_MS = 600;
 export const TOKEN_TIMEOUT_MS = 10000;
 
-export const MEDIA_OFF = Object.freeze({mode: 'off', state: 'idle', cameraMode: null, camera: null, reason: ''});
+// stalled: the native camera watchdog saw no frames for over 3 s (CAMERA_STALLED)
+// and is trying to rebind; cleared when frames return or the session restarts.
+export const MEDIA_OFF = Object.freeze({mode: 'off', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false});
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '10.0.2.2'];
 
@@ -89,11 +93,13 @@ export class PhoneMediaSession {
   /**
    * Called by the snapshot loop each time the server allows camera capture.
    * Returns true when live video owns the camera, so no snapshot is taken.
+   * eager (a pre-exam check is on screen): retry after CHECK_RETRY_MS instead
+   * of LIVE_RETRY_MS, since the check cannot start without live video.
    */
-  ensure({apiBase, credential}) {
+  ensure({apiBase, credential, eager = false}) {
     if (!this.supported || !apiBase || !credential) return false;
     if (this.ownsCamera) return true;
-    if (this.status.mode === 'fallback' && this.now() < this.retryAt) return false;
+    if (this.status.mode === 'fallback' && this.now() < (eager ? this.fallbackAt + CHECK_RETRY_MS : this.retryAt)) return false;
     this.apiBase = apiBase;
     this.credential = credential;
     this._begin();
@@ -114,7 +120,7 @@ export class PhoneMediaSession {
 
   async _begin() {
     const generation = ++this.generation;
-    this._set({mode: 'requesting', state: 'idle', cameraMode: null, camera: null, reason: ''});
+    this._set({mode: 'requesting', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false});
     let result;
     try { result = await this._request(generation); } catch (_) {
       if (generation === this.generation) this._fallback('network');
@@ -145,7 +151,11 @@ export class PhoneMediaSession {
     switch (event.type) {
       case 'state':
         if (event.state === 'disconnected' || event.state === 'error') this._fallback(event.reason || 'disconnected');
-        else this._set({state: event.state});
+        // A state change means the native session (re)started its camera.
+        else this._set({state: event.state, stalled: false});
+        break;
+      case 'cameraRecovered':
+        this._set({stalled: false});
         break;
       case 'cameraMode':
         this._set({cameraMode: event.mode, camera: this.status.camera || 'back'});
@@ -158,6 +168,7 @@ export class PhoneMediaSession {
         break;
       case 'error':
         if (event.fatal) this._fallback(event.code || 'native_error');
+        else if (event.code === 'CAMERA_STALLED') this._set({stalled: true});
         break;
       default:
     }
@@ -192,8 +203,9 @@ export class PhoneMediaSession {
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (wasLive) Promise.resolve().then(() => this.native.stop()).catch(() => {});
-    this.retryAt = this.now() + LIVE_RETRY_MS;
-    this._set({mode: 'fallback', state: 'idle', cameraMode: null, camera: null, reason: String(reason)});
+    this.fallbackAt = this.now();
+    this.retryAt = this.fallbackAt + LIVE_RETRY_MS;
+    this._set({mode: 'fallback', state: 'idle', cameraMode: null, camera: null, reason: String(reason), stalled: false});
   }
 
   /** Stop live video (pause, end, revocation, leaving the app, stop sharing). */
