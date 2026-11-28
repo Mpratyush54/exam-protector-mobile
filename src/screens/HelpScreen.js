@@ -1,11 +1,11 @@
 import React from 'react';
 import {ScrollView, StyleSheet} from 'react-native';
-import {Archive, Armchair, BatteryCharging, BellRing, CalendarClock, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
+import {Archive, Armchair, BatteryCharging, BellRing, HandHelping, Move, CalendarClock, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
 import {LargeTitle, Row, Section} from '../components/ui';
 import {spacing, useTheme} from '../theme';
 
 // Plain-language guidance. Keep it accurate and consistent with the consent the
-// exam server publishes (phone.live_video.v2, phone.snapshot.v1) and shows on the
+// exam server publishes (phone.live_video.v3, phone.snapshot.v1) and shows on the
 // Pair screen: live video (back camera, and front camera at the same time or in
 // short random views) or silent random snapshots; invigilators see them live; what
 // is recorded is the room scan, desk check, ear check and placement, a short clip
@@ -31,10 +31,12 @@ export default function HelpScreen() {
       <Row multiline icon={BatteryCharging} iconColor={t.icon.green} title="Plugged in" detail="Keep the phone charging. The screen stays on while sharing, which uses battery."/>
     </Section>
     <Section title="What is captured">
-      <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail="While your exam runs, the phone may stream live video from its back camera, and from its front camera too: on phones that can use both cameras at once, both are shared all the time; on other phones the front camera is shown for a few seconds at random times. No audio is collected, and motion data (used only to guide the room scan) never leaves the phone."/>
+      <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail="While your exam runs, the phone streams live video from its back camera, and from its front camera too: on phones that can use both cameras at once, both are shared all the time; on other phones the front camera is shown for a few seconds at random times. The back camera shows your desk and laptop; the front camera shows the room and you, and invigilators may look through it at random moments. No audio is collected, and motion data (used only to guide the room scan) never leaves the phone."/>
       <Row multiline icon={Camera} iconColor={t.icon.blue} title="Snapshots if live video is off" detail="If your exam does not use live video, or it cannot connect, the phone takes camera images silently at random times, a few seconds apart, instead."/>
       <Row multiline icon={Eye} iconColor={t.icon.orange} title="Who sees them" detail="Video and images are sent to your exam server, where your invigilators can see them live."/>
       <Row multiline icon={Archive} iconColor={t.icon.purple} title="What is kept" detail="Live video is not recorded, except for the checks before the exam and when an automatic check flags a moment: then the phone's camera is recorded in a short clip (usually 30 seconds, at most 2 minutes) that starts at the flag. Nothing before the flag is recorded. The camera frame that raised the flag is also kept as a still photo. Snapshots, when used instead of live video, are stored with your exam."/>
+      <Row multiline icon={Move} iconColor={t.icon.blue} title="Phone placement reference" detail="When an invigilator accepts where your phone is placed, a small grey picture of what each camera sees is kept to notice if the phone is moved later. It is encrypted, never shown to anyone, and deleted when your exam session ends or the exam closes."/>
+      <Row multiline icon={HandHelping} iconColor={t.icon.red} title="Withdrawing your consent" detail="You can withdraw your consent at any time from the Status tab. The camera stops straight away and your invigilator is told; your exam may not be able to continue without it."/>
       <Row multiline icon={CalendarClock} iconColor={t.icon.green} title="How long it is kept" detail="By default, recordings, stills and snapshots of an exam with a flag that was not cleared are kept for one year after the exam closes; the rest are deleted about 90 days after the exam closes. Your institution may set other periods, and may keep evidence longer for an appeal or a legal reason."/>
       <Row multiline icon={ShieldCheck} iconColor={t.icon.grey} title="Before the exam starts" detail="Nothing is captured or streamed until you pair. Before the exam, live video is on only while you do a pre-exam check; after that, sharing starts when your invigilator starts the exam."/>
     </Section>

@@ -95,7 +95,7 @@ function headline({paired, exam, snapshot, connection, live, checksPending, resc
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onStop,
-    address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice, rescan} = props;
+    address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice, rescan, onWithdraw} = props;
   const live = paired && media?.mode === 'live';
   const showChecks = paired && exam === 'waiting' && checks?.supported === true && checks.steps.length > 0;
   const [title, subtitle] = headline({paired, exam, snapshot, connection, live, checksPending: showChecks && !checks.ready, rescanPending: paired && exam === 'in_progress' && rescan?.length > 0});
@@ -134,6 +134,7 @@ export default function StatusScreen(props) {
 
     {!!address && paired && <Text style={[type.caption, {color: t.muted, textAlign: 'center', marginTop: spacing.lg}]} numberOfLines={2}>{address}</Text>}
     {paired && <Button style={{marginTop: spacing.xxl}} variant="destructive" label="Stop sharing" onPress={onStop} accessibilityHint="Asks for confirmation, then ends sharing"/>}
+    {paired && !!onWithdraw && <Button style={{marginTop: spacing.sm}} variant="ghost" label="Withdraw consent" onPress={onWithdraw} accessibilityHint="Asks for confirmation, then stops the camera and tells the exam server you withdrew your consent"/>}
     {devPreview}
   </ScrollView>;
 }

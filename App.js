@@ -13,7 +13,7 @@ import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/serv
 import {CHECK_RETRY_MS, MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
 import {CHECKS_IDLE, IN_EXAM_POLL_MS, POLL_MS, PrecheckSession, liveVideoReady, pairPhoneAction, rescanDue} from './src/services/PrecheckSession';
 import {LEFT_SPLIT_SCREEN, LeaveDetector} from './src/services/LeaveDetector';
-import {recordConsent} from './src/services/Consent';
+import {WITHDRAWN, submitConsent, withdrawConsent} from './src/services/Consent';
 import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
 import {pairingPermissionResult, pairingPermissions} from './src/services/Permissions';
@@ -88,6 +88,12 @@ function PhoneProctor() {
   const [checks, setChecks] = useState(CHECKS_IDLE);
   const [openCheck, setOpenCheck] = useState(null);
   const [permissionNotice, setPermissionNotice] = useState('');
+  // Consent (#123): set while paired but not sharing because the server has no
+  // recorded consent (not recorded yet, refused, changed notice, guardian
+  // consent missing, or withdrawn). {message, reload, guardian, withdrawn, retryWithdraw, sending}
+  const [consentIssue, setConsentIssue] = useState(null);
+  // The notices the student last agreed to on this pairing (for a withdrawal).
+  const consentRef = useRef(null);
   const mediaRef = useRef(null);
   if (!mediaRef.current) mediaRef.current = createMediaSession();
   const precheckRef = useRef(null);
@@ -113,6 +119,7 @@ function PhoneProctor() {
   const [liveConnections, setLiveConnections] = useState(0);
   const pairRetriedOn = useRef(-1);
   const generation = useRef(0);
+  const onConsentRefusedRef = useRef(null);
   const mounted = useRef(true);
   const currentState = useRef(state);
   currentState.current = state;
@@ -128,11 +135,61 @@ function PhoneProctor() {
     precheckRef.current.stop();
     leaveRef.current?.reset();
     checkOpenRef.current = false;
+    consentRef.current = null;
     mediaRef.current.stop('stopped');
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
-    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); setPermissionNotice(''); }
+    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); setPermissionNotice(''); setConsentIssue(null); }
+  }
+  // Paired, but nothing may be captured until consent is recorded (#123): stop the
+  // camera, live video, snapshots and checks now and show the notice again. The
+  // credential is kept so the student can agree again without a new code.
+  function pauseForConsent(issue) {
+    if (!credentialRef.current) return;
+    PhoneSession.stop();
+    precheckRef.current.stop();
+    mediaRef.current.stop('consent');
+    leaveRef.current?.reset();
+    checkOpenRef.current = false;
+    if (!mounted.current) return;
+    setOpenCheck(null); setSnapshot(INITIAL_SNAPSHOT); setConsentIssue(issue); setState('consent'); setScanning(false); setTab('pair');
+  }
+  const onConsentRefused = refusal => {
+    if (currentState.current !== 'connected') return;
+    pauseForConsent({message: refusal.message || '', reload: refusal.kind === 'consent', guardian: refusal.kind === 'guardian'});
+  };
+  /** Records the consent; true when capture may start ('recorded', or 'unsupported' on an older server). */
+  async function recordAnswer(consent) {
+    if (!consent) return true; // older server: built-in copy, nothing to record
+    const result = await submitConsent({apiBase: apiBaseRef.current, credential: credentialRef.current, notices: consent.notices, answeredAt: consent.answeredAt, fetch: (...args) => fetch(...args)});
+    if (result.status === 'recorded' || result.status === 'unsupported') { consentRef.current = result.status === 'recorded' ? {notices: consent.notices} : null; return true; }
+    pauseForConsent({message: result.message, reload: result.status === 'mismatch' || result.status === 'retired', guardian: result.status === 'guardian'});
+    return false;
+  }
+  // From the Pair screen in the consent state: the student agreed again.
+  async function consentAgain(consent) {
+    if (currentState.current !== 'consent' || !credentialRef.current) return;
+    const attempt = generation.current;
+    setConsentIssue(v => ({...(v || {}), sending: true}));
+    const ok = await recordAnswer(consent);
+    if (attempt !== generation.current || !ok) return;
+    if (AppState.currentState === 'background') { stop('disconnected', LEFT_APP); return; }
+    if (await inMultiWindow()) { stop('disconnected', LEFT_SPLIT_SCREEN); return; }
+    if (attempt !== generation.current) return;
+    setConsentIssue(null); setState('connected');
+  }
+  // Withdraw (#123): the camera, live video and snapshots stop on the phone first;
+  // then granted:false is posted and the server evicts the LiveKit participant.
+  async function withdraw() {
+    const answered = consentRef.current;
+    pauseForConsent({message: WITHDRAWN, withdrawn: true, reload: true});
+    if (!answered) return;
+    const attempt = generation.current;
+    const result = await withdrawConsent({apiBase: apiBaseRef.current, credential: credentialRef.current, notices: answered.notices, answeredAt: Date.now(), fetch: (...args) => fetch(...args)});
+    if (attempt !== generation.current || !mounted.current) return;
+    if (result.status === 'failed') { consentRef.current = answered; setConsentIssue({message: result.message, withdrawn: true, reload: true, retryWithdraw: true}); }
+    else consentRef.current = null;
   }
   async function leaveIfBackgrounded() {
     // camera-kit requests the camera permission itself if it is missing when
@@ -146,6 +203,8 @@ function PhoneProctor() {
     mounted.current = true; // also after a Fast Refresh re-runs this effect
     mediaRef.current.onChange = next => { if (mounted.current) setMedia(next); };
     precheckRef.current.onChange = next => { if (mounted.current) setChecks(next); };
+    mediaRef.current.onConsent = refusal => onConsentRefusedRef.current?.(refusal);
+    precheckRef.current.onConsent = refusal => onConsentRefusedRef.current?.(refusal);
     const sub = AppState.addEventListener('change', next => {
       // Permission dialogs move the activity to the background; they are part
       // of pairing, not the student leaving. Only a real background after
@@ -165,7 +224,7 @@ function PhoneProctor() {
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
-    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraFacing:SNAPSHOT_CAMERA,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current});
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraFacing:SNAPSHOT_CAMERA,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current,onConsent:refusal=>onConsentRefusedRef.current?.(refusal)});
     return ()=>PhoneSession.stop();
   }, [active]);
 
@@ -261,9 +320,10 @@ function PhoneProctor() {
       try{credential=await pairPhone(target,options.sessionId,options.pairingToken,pairingController.current.signal);}finally{clearTimeout(timeout);}
       if(attempt!==generation.current){unpairPhone(target,credential);return;}
       credentialRef.current=credential;
-      // Record the consent the student gave (best effort; older servers answer 404).
-      if(options.consent)recordConsent({apiBase:target,credential,notices:options.consent.notices,answeredAt:options.consent.answeredAt,fetch:(...args)=>fetch(...args)})
-        .then(result=>{if(__DEV__&&result!=='recorded')console.warn(`Consent record: ${result}`);});
+      // Record the consent the student gave before anything starts (#123): the
+      // server refuses every capture without it. Older servers answer 404.
+      if(!(await recordAnswer(options.consent)))return;
+      if(attempt!==generation.current)return;
       // The student left the app while the pairing request was in flight.
       if(AppState.currentState==='background'){stop('disconnected',LEFT_APP);return;}
       if(await inMultiWindow()){stop('disconnected',LEFT_SPLIT_SCREEN);return;}
@@ -271,6 +331,7 @@ function PhoneProctor() {
       setState('connected');
     } catch (e) { if (attempt === generation.current) stop('failed', pairingFailure(e)); }
   }
+  onConsentRefusedRef.current = onConsentRefused;
   const connection = snapshot.connection || 'connected';
   const onCameraError = () => {
     if (!mounted.current) return;
@@ -286,7 +347,7 @@ function PhoneProctor() {
   // camera app) only fill the form; the student still reviews, consents and pairs.
   function applyPairingUri(text) {
     if (__DEV__ && String(text).startsWith(SELF_TEST_LINK)) { openSelfTest(text); return; }
-    if (['connected','connecting','permissions'].includes(currentState.current)) return;
+    if (['connected','connecting','permissions','consent'].includes(currentState.current)) return;
     const parsed = parsePairingUri(text, {development: __DEV__});
     setScanning(false); setTab('pair');
     if (!parsed.ok) { setError(parsed.error); return; }
@@ -315,10 +376,11 @@ function PhoneProctor() {
     if (!mounted.current) return;
     setError(''); setScanning(true);
   }
+  const confirmWithdraw = () => confirm('Withdraw your consent?', 'This phone’s camera, live video and snapshots stop now, and the exam server and your invigilator are told. Your exam may not be able to continue without them. You can agree again later from the Pair tab.', [{text:'Keep sharing',style:'cancel'},{text:'Withdraw',style:'destructive',onPress:withdraw}]);
   const confirmStop = () => confirm('Stop sharing?', 'Live video and camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
 
   function openSelfTest(link) {
-    if (!__DEV__ || ['connected','connecting','permissions'].includes(currentState.current)) return;
+    if (!__DEV__ || ['connected','connecting','permissions','consent'].includes(currentState.current)) return;
     let prefill = {};
     try { const q = new URL(link).searchParams; prefill = {url: q.get('url') || '', token: q.get('token') || ''}; } catch (_) { /* empty form */ }
     setScanning(false); setSelfTest({...prefill, key: Date.now()});
@@ -332,11 +394,12 @@ function PhoneProctor() {
     preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
     onStop: () => setPreviewIndex(0),
   } : {
-    paired: active, snapshot, connection, exam, lastStoredAt, error, address, media, permissionNotice,
+    paired: active, snapshot, connection, exam, lastStoredAt, error: state === 'consent' ? consentIssue?.message || '' : error, address, media, permissionNotice,
     // Exactly one owner of the camera: the live stream (native) or the snapshot view.
     // An open check (an in-exam re-scan without live video) has its own camera view.
     preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed && !openCheck ? <CameraStream ref={cameraRef} isActive cameraType={SNAPSHOT_CAMERA} onError={onCameraError}/> : null,
     onStop: confirmStop,
+    onWithdraw: consentRef.current ? confirmWithdraw : null,
   };
   const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state) || (liveVideo && media.state === 'reconnecting'));
   const tabs = [
@@ -363,7 +426,8 @@ function PhoneProctor() {
         <StatusScreen {...statusProps} cameraType={SNAPSHOT_CAMERA} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} rescan={devPreview ? [] : rescan} onOpenCheck={openPrecheck}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
-        <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>
+        <PairScreen onConnect={connect} state={state} error={active || state === 'consent' ? '' : error} consentIssue={state === 'consent' ? consentIssue : null}
+          onConsentAgain={consentAgain} onWithdrawRetry={withdraw} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'help' && s.gone]} {...(shown('help') ? {} : hidden)}>
         <HelpScreen/>
