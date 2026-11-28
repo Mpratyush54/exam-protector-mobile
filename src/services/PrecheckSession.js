@@ -13,6 +13,13 @@
 // is unit-tested in Node.
 
 export const POLL_MS = 3000;
+/**
+ * During the exam the list is polled less often: only a re-scan (#118, after a
+ * long laptop outage) brings phone steps back. While one is due, POLL_MS again.
+ */
+export const IN_EXAM_POLL_MS = 10000;
+/** Steps the server sends back to pending in the exam after a long laptop outage (server rescanSteps). */
+export const RESCAN_STEPS = Object.freeze(['room_scan', 'placement']);
 export const REQUEST_TIMEOUT_MS = 10000;
 export const MAX_ATTEMPTS = 3;
 /** Steps the student performs on the phone, in order. pair_phone is automatic. */
@@ -72,6 +79,20 @@ export function startBlocker(name, media) {
   if (media?.mode === 'requesting' || media?.mode === 'live') return 'Starting live video… This check starts once live video is on.';
   return 'This check needs live video, which is not connected. Retrying… If it does not connect, tell your invigilator.';
 }
+
+/**
+ * In the exam: the re-scan steps the server requires again and that have not
+ * passed yet ([] when none). The paper stays locked until they pass (or staff
+ * release it), so the app prompts the student to do them.
+ */
+export function rescanDue(checks) {
+  if (!checks || checks.supported !== true) return [];
+  return checks.steps.filter(s => RESCAN_STEPS.includes(s.step) && s.required !== false && s.state !== 'passed');
+}
+
+/** Copy for the in-exam re-scan prompt. */
+export const RESCAN_TITLE = 'Scan again to continue';
+export const RESCAN_PROMPT = 'Your exam is on hold because your laptop was offline for a while. Do the checks below on this phone; your exam continues once they pass.';
 
 export const CHECKS_IDLE = Object.freeze({supported: null, steps: [], ready: false, error: '', notices: {}});
 
@@ -172,10 +193,19 @@ export class PrecheckSession {
     } finally { this.clear(timer); }
   }
 
-  /** Start polling for this pairing (idempotent for the same credential). */
-  watch({apiBase, credential}) {
+  /**
+   * Start polling for this pairing (idempotent for the same credential; a new
+   * pollMs applies from the next poll).
+   */
+  watch({apiBase, credential, pollMs = POLL_MS}) {
     if (!this.fetch || !apiBase || !credential) return;
-    if (this.timer !== null && this.apiBase === apiBase && this.credential === credential) return;
+    const faster = pollMs < (this.pollMs || POLL_MS);
+    this.pollMs = pollMs;
+    if (this.timer !== null && this.apiBase === apiBase && this.credential === credential) {
+      // Polling sped up (a re-scan is due, a check opened): poll now rather than after the slow interval.
+      if (faster && this.timer !== -1) this.refresh();
+      return;
+    }
     this.stop();
     this.apiBase = apiBase;
     this.credential = credential;
@@ -217,7 +247,7 @@ export class PrecheckSession {
     else this._apply(result.body);
     if (generation !== this.generation) return;
     this.clear(this.timer);
-    this.timer = keepPolling ? this.set(() => this._poll(generation), POLL_MS) : null;
+    this.timer = keepPolling ? this.set(() => this._poll(generation), this.pollMs || POLL_MS) : null;
   }
 
   _apply(body) {
@@ -252,6 +282,15 @@ export class PrecheckSession {
       if (typeof result.body?.state === 'string') this._local(name, result.body.state);
       this.refresh();
       return {ok: true, state: result.body?.state, startedAt: result.body?.started_at};
+    }
+    // Consent (#123): the checks capture the phone cameras, so they need the live-video consent.
+    const code = result.body && typeof result.body === 'object' ? result.body.code : '';
+    if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
+      const kind = result.status === 403 ? 'consent' : 'guardian';
+      const message = kind === 'consent' ? 'The exam server has no agreement from you for sharing this phone’s camera. Agree to the notice again to do this check.'
+        : errorText(result.body, 'Your invigilator must record your parent or guardian’s consent before the checks can start.');
+      this.onConsent?.({kind, message});
+      return {ok: false, consent: kind, message};
     }
     if (result.status === 409) { await this.refresh(); return {ok: false, conflict: true, message: errorText(result.body, CONFLICT)}; }
     if (result.status === 413) return {ok: false, message: 'The photo was too large for the server. Try again.'};

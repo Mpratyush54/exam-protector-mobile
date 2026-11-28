@@ -61,8 +61,8 @@ test('consent and help disclose live video, both cameras, live viewing and what 
   const pair = fs.readFileSync(require.resolve('../src/screens/PairScreen.js'), 'utf8');
   const help = fs.readFileSync(require.resolve('../src/screens/HelpScreen.js'), 'utf8');
   const consent = /export const CONSENT = '([^']+)'/.exec(pair)[1];
-  for (const phrase of [/live video from the back camera/, /front camera/, /random times/, /Invigilators can see them live/, /not recorded except short clips around flagged moments and the start-of-exam checks/, /snapshots are stored/]) assert.match(consent, phrase);
-  for (const phrase of [/stream live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded, except for the checks before the exam and when an automatic check flags a moment/]) assert.match(help, phrase);
+  for (const phrase of [/live video from both cameras/, /front camera/, /look through it at random moments/, /small grey picture/, /random times/, /Invigilators can see them live/, /not recorded except during the start-of-exam checks and in a short clip/, /Snapshots are stored/]) assert.match(consent, phrase);
+  for (const phrase of [/streams live video from its back camera/, /front camera/, /see them live/, /Live video is not recorded, except for the checks before the exam and when an automatic check flags a moment/]) assert.match(help, phrase);
   // #107 / #115: help says exactly what is recorded: clips start at the flag, stills of the flag, and how long it is all kept.
   for (const phrase of [/short clip \(usually 30 seconds, at most 2 minutes\) that starts at the flag/, /Nothing before the flag is recorded/, /kept as a still photo/,
     /room scan, desk and floor check, ear check and phone placement are recorded on video/, /one year after the exam closes/, /about 90 days/, /appeal or a legal reason/]) assert.match(help, phrase);
@@ -75,7 +75,7 @@ test('consent and help disclose live video, both cameras, live viewing and what 
   assert.match(pair, /fetchConsentNotices\(/);
   assert.match(pair, /const ready = consent && noticesReady && /);
   assert.match(pair, /notices\.notices\.map\(n => <Text key=\{n\.id\}[^>]*>\{n\.text\}<\/Text>\)/);
-  assert.match(app, /recordConsent\(\{apiBase:target,credential,notices:options\.consent\.notices/);
+  assert.match(app, /if\(!\(await recordAnswer\(options\.consent\)\)\)return;/, 'consent is recorded before sharing starts (#123)');
   // The self-test is development-only and must be required behind __DEV__.
   assert.match(app, /const MediaSelfTest = __DEV__ \? require\('\.\/src\/screens\/MediaSelfTestScreen'\)\.default : null;/);
   assert.doesNotMatch(app, /import .*MediaSelfTestScreen/);

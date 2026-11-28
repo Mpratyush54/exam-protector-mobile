@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {NOTICES_UNAVAILABLE} from '../services/Consent';
-import {Archive, Camera, Check, Hash, KeyRound, Keyboard, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
+import {Archive, Camera, Check, Hash, KeyRound, Keyboard, LogOut, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
 import {AppMark, Button, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {radii, spacing, touch, type, useTheme} from '../theme';
 import {normalizeApiBase} from '../services/PhoneSession';
@@ -9,10 +9,17 @@ import {fetchConsentNotices} from '../services/Consent';
 
 // Consent and disclosure copy. It must match what the app does (PhoneMediaSession,
 // PhoneSession, native PhoneMedia); keep HelpScreen consistent with it.
-export const LIVE_VIDEO = 'While your exam runs, this phone may stream live video from its back camera, and from its front camera too: either at the same time or for a few seconds at random times. Invigilators can watch it live. No audio is sent.';
+export const LIVE_VIDEO = 'While your exam runs, this phone streams live video from both of its cameras: the back camera shows your desk and laptop, the front camera shows the room and you. Invigilators watch it live and may look through the front camera at random moments. On phones that cannot use both cameras at once, the front camera is shown for a few seconds at random times. No audio is sent.';
 export const SNAPSHOTS = 'If live video is not available for your exam, the phone instead captures camera images silently at random times, a few seconds apart. Invigilators can see these images.';
-export const KEPT = 'Live video is not recorded. Only short clips around moments flagged for review and the start-of-exam checks are stored. Snapshots, when used instead, are stored with your exam.';
-export const CONSENT = 'I agree that during this exam this phone will share its camera with the exam server: live video from the back camera (and the front camera, at the same time or for a few seconds at random times) or, if live video is not available, camera images captured silently at random times. Invigilators can see them live. Live video is not recorded except short clips around flagged moments and the start-of-exam checks; snapshots are stored with my exam. Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded.';
+// LIVE_VIDEO, KEPT and CONSENT follow the server's phone.live_video.v3 and
+// phone.snapshot.v1 notices (Phone-Proctor server/consent/notices.v3.json): both
+// cameras, invigilators looking through the front camera at random moments, clips
+// that start at a flag (never before it), the phone placement reference, and the
+// default retention periods. The consent recorded is always the server's text.
+export const KEPT = 'Live video is watched as it happens and is not recorded, except during the checks before the exam (room scan, desk check, ear check and phone placement) and in a short clip (usually 30 seconds, at most 2 minutes) that starts when an automatic check flags a moment. Nothing before the flag is recorded. The camera frame that raised a flag is kept as a still photo. When an invigilator accepts where your phone is placed, a small grey picture of what each camera sees is kept, encrypted and never shown to anyone, to notice if the phone is moved; it is deleted when your exam session ends or the exam closes. Snapshots, when used instead, are stored with your exam. By default, evidence of an exam with a flag that was not cleared is kept for one year after the exam closes; the rest is deleted about 90 days after the exam closes. Your institution may set other periods, and may keep evidence longer for an appeal or a legal reason.';
+export const CONSENT = 'I agree that during this exam this phone will share its cameras with the exam server: live video from both cameras (the back camera shows my desk and laptop, the front camera the room and me, and invigilators may look through it at random moments) or, if live video is not available, camera images captured silently at random times. Invigilators can see them live. Live video is not recorded except during the start-of-exam checks and in a short clip (usually 30 seconds, at most 2 minutes) that starts when an automatic check flags a moment; nothing before the flag is recorded, and the camera frame that raised the flag is kept as a still photo. When an invigilator accepts where my phone is placed, a small grey picture of what each camera sees is kept, encrypted and never shown, until my exam session ends or the exam closes. Snapshots are stored with my exam. By default, evidence of an exam with a flag that was not cleared is kept for one year after the exam closes and other evidence is deleted about 90 days after the exam closes; my institution may set other periods, and may keep evidence longer for an appeal or a legal reason. Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded.';
+/** Leaving the app ends sharing (LeaveDetector, App); keep HelpScreen and the live video notification consistent. */
+export const LEAVING = 'Keep Phone Proctor open with the screen on. Switching apps, split screen, a pop-up window, locking the phone, or pulling down notifications for more than 15 seconds stops sharing.';
 
 const shortId = id => (id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id);
 const hostOf = origin => origin.replace(/^https?:\/\//, '');
@@ -25,7 +32,7 @@ function Field({label, t, ...props}) {
   </View>;
 }
 
-export default function PairScreen({onConnect, state, error, onCancel, onScan, prefill, manualRequest, active, onShowStatus}) {
+export default function PairScreen({onConnect, state, error, onCancel, onScan, prefill, manualRequest, active, onShowStatus, consentIssue, onConsentAgain, onWithdrawRetry}) {
   const t = useTheme();
   const [entry, setEntry] = useState('choose'); // choose | manual | confirm
   const [address, setAddress] = useState('');
@@ -38,6 +45,8 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
   const [notices, setNotices] = useState({status: 'idle'});
   const [noticeRequest, setNoticeRequest] = useState(0);
   const busy = state === 'permissions' || state === 'connecting';
+  // Paired, but the server has no recorded consent (#123): show the notice again.
+  const consenting = state === 'consent';
 
   // A scanned QR code or deep link fills the fields for review. Consent is
   // always reset so the student has to agree again for these details.
@@ -63,21 +72,50 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
     }, entry === 'manual' ? 700 : 0);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [entry, address, noticeRequest]);
+  useEffect(() => { if (consentIssue && !consentIssue.sending) setNoticeRequest(n => n + 1); }, [consentIssue]);
 
   const noticesReady = notices.status === 'ok' || notices.status === 'unsupported';
   const ready = consent && noticesReady && address.trim() && sessionId.trim() && pairingToken.trim();
+  const answer = () => (notices.status === 'ok' ? {notices: notices.notices, answeredAt: consentAt} : null);
+  const agreeAgain = () => onConsentAgain?.(answer());
   const pair = () => onConnect(address, {sessionId: sessionId.trim(), pairingToken: pairingToken.trim(),
     consent: notices.status === 'ok' ? {notices: notices.notices, answeredAt: consentAt} : null});
   const toggleConsent = () => { setConsentAt(Date.now()); setConsent(!consent); };
   const reset = next => { setEntry(next); setConsent(false); if (next === 'manual' && entry === 'choose') { setAddress(''); setSessionId(''); setPairingToken(''); } };
+
+  // The server's notice text, verbatim, with the agreement checkbox.
+  const noticeBlock = <>
+          {notices.status === 'loading' && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.xl}]}>Loading the consent notice from your exam server…</Text>}
+          {notices.status === 'error' && <>
+            <Notice tone="error" role="alert">{notices.message || NOTICES_UNAVAILABLE}</Notice>
+            <Button variant="secondary" style={{marginTop: spacing.sm}} label="Try loading the notice again" onPress={() => setNoticeRequest(n => n + 1)} disabled={busy}/>
+          </>}
+          {noticesReady && <Pressable accessibilityRole="checkbox" accessibilityState={{checked: consent, disabled: busy}} disabled={busy} onPress={toggleConsent} style={s.consent}>
+            <View style={[s.checkbox, {borderColor: consent ? t.primary : t.borderStrong, backgroundColor: consent ? t.primary : t.background}]}>{consent && <Check size={16} color={t.primaryText} strokeWidth={3}/>}</View>
+            {notices.status === 'ok'
+              ? <View style={{flex: 1, gap: spacing.sm}}>
+                <Text style={[type.footnote, {color: t.text, fontWeight: '600'}]}>I agree:</Text>
+                {/* Shown verbatim: the server records the hash of exactly this text. */}
+                {notices.notices.map(n => <Text key={n.id} style={[type.footnote, {color: t.text}]}>{n.text}</Text>)}
+              </View>
+              : <Text style={[type.footnote, {color: t.text, flex: 1}]}>{CONSENT}</Text>}
+          </Pressable>}
+    </>;
 
   return <KeyboardAvoidingView style={{flex: 1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
       <LargeTitle leading={<AppMark icon={ShieldCheck}/>} title="Phone Proctor" subtitle="Pair this phone with your exam so it can act as a second camera."/>
       {!active && !!error && <View style={{marginBottom: spacing.lg}}><Notice tone="error" role="alert">{error}</Notice></View>}
 
-      {active ? <>
-        <Notice tone="ok">This phone is paired and sharing. Keep the app open with the screen on.</Notice>
+      {consenting && consentIssue ? <>
+        <Notice tone={consentIssue.withdrawn && !consentIssue.retryWithdraw ? 'warn' : 'error'} role="alert">{consentIssue.message}</Notice>
+        {consentIssue.retryWithdraw && <Button style={{marginTop: spacing.md}} variant="secondary" label="Send withdrawal again" onPress={onWithdrawRetry}/>}
+        {noticeBlock}
+        <Button style={{marginTop: spacing.lg}} label={consentIssue.guardian ? 'Try again' : 'Agree and share'} disabled={!consent || !noticesReady || !!consentIssue.sending}
+          loading={!!consentIssue.sending} onPress={agreeAgain} accessibilityHint={consent ? 'Sends your agreement to the exam server, then starts sharing' : 'Tick the agreement first'}/>
+        <Button variant="ghost" label="Stop and unpair" onPress={onCancel}/>
+      </> : active ? <>
+        <Notice tone="ok">{`This phone is paired and sharing. ${LEAVING}`}</Notice>
         <Button style={{marginTop: spacing.lg}} variant="secondary" label="View sharing status" onPress={onShowStatus}/>
       </> : <>
         {entry === 'choose' && <View style={{gap: spacing.md}}>
@@ -111,25 +149,10 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
           <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera snapshots" detail={SNAPSHOTS}/>
           <Row multiline icon={Archive} iconColor={t.icon.orange} title="What is kept" detail={KEPT}/>
           <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio is collected. During the room scan the motion sensor guides you on the phone only; motion data is never sent."/>
+          <Row multiline icon={LogOut} iconColor={t.icon.red} title="Leaving the app" detail={LEAVING}/>
         </Section>
 
-        {entry !== 'choose' && <>
-          {notices.status === 'loading' && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.xl}]}>Loading the consent notice from your exam server…</Text>}
-          {notices.status === 'error' && <>
-            <Notice tone="error" role="alert">{notices.message || NOTICES_UNAVAILABLE}</Notice>
-            <Button variant="secondary" style={{marginTop: spacing.sm}} label="Try loading the notice again" onPress={() => setNoticeRequest(n => n + 1)} disabled={busy}/>
-          </>}
-          {noticesReady && <Pressable accessibilityRole="checkbox" accessibilityState={{checked: consent, disabled: busy}} disabled={busy} onPress={toggleConsent} style={s.consent}>
-            <View style={[s.checkbox, {borderColor: consent ? t.primary : t.borderStrong, backgroundColor: consent ? t.primary : t.background}]}>{consent && <Check size={16} color={t.primaryText} strokeWidth={3}/>}</View>
-            {notices.status === 'ok'
-              ? <View style={{flex: 1, gap: spacing.sm}}>
-                <Text style={[type.footnote, {color: t.text, fontWeight: '600'}]}>I agree:</Text>
-                {/* Shown verbatim: the server records the hash of exactly this text. */}
-                {notices.notices.map(n => <Text key={n.id} style={[type.footnote, {color: t.text}]}>{n.text}</Text>)}
-              </View>
-              : <Text style={[type.footnote, {color: t.text, flex: 1}]}>{CONSENT}</Text>}
-          </Pressable>}
-        </>}
+        {entry !== 'choose' && noticeBlock}
 
 
         {entry !== 'choose' && <Button style={{marginTop: spacing.lg}} label="Pair with exam" disabled={!ready} loading={busy} onPress={pair}

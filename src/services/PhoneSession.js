@@ -39,12 +39,27 @@ export function normalizeSessionId(value) {
   return id;
 }
 
+const GUARDIAN_PAIR = 'This candidate is under 18. Your invigilator must record your parent or guardian’s consent before this phone can be paired.';
+const CONSENT_AGAIN = 'The exam server has no agreement from you for sharing this phone’s camera. Read the notice and agree again to continue.';
+const GUARDIAN_WAIT = 'This candidate is under 18. Your invigilator must record your parent or guardian’s consent before sharing can start.';
+
+/** 403 CONSENT_REQUIRED or 409 GUARDIAN_CONSENT_REQUIRED on a phone request (#123), else null. Same as Consent.consentRefusal. */
+function consentRefusal(status, body) {
+  const code = body && typeof body === 'object' ? body.code : '';
+  const text = typeof body?.error === 'string' && body.error.length < 400 ? body.error : '';
+  if (status === 403 && code === 'CONSENT_REQUIRED') return {kind: 'consent', message: CONSENT_AGAIN};
+  if (status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED') return {kind: 'guardian', message: text || GUARDIAN_WAIT};
+  return null;
+}
+
 export function pairingErrorMessage(status, body = {}) {
   const detail = String(body?.error || body?.message || '');
   if (status === 400) return 'The session ID or pairing code is not in the expected format. Check the details from your invigilator and try again.';
   if (status === 401 || status === 403) return 'This pairing code is invalid, expired or does not belong to this session. Ask your invigilator for a new code.';
   if (status === 404) return 'This exam session was not found on this server. Check the server address and session ID.';
   if (status === 409) {
+    // A candidate under 18 without the guardian consent reference (#123): the server's text says what to do.
+    if (body?.code === 'GUARDIAN_CONSENT_REQUIRED') return detail && detail.length < 400 ? detail : GUARDIAN_PAIR;
     if (/ended/i.test(detail)) return 'This exam session has already ended. Phones can no longer be paired to it.';
     if (/replay|used|redeem/i.test(detail)) return 'This pairing code was already used. Ask your invigilator for a new code.';
     return 'This pairing code was already used, or the exam session has ended. Ask your invigilator for a new code.';
@@ -130,8 +145,11 @@ export class PhoneSession {
     // media: optional PhoneMediaSession. When it owns the camera (live video), the
     // loop keeps polling phone-status but takes no snapshots.
     // keepMedia: optional () => boolean, true while a pre-exam check is on screen.
+    // onConsent: optional ({kind: 'consent'|'guardian', message}) => void (#123): the
+    // server has no consent from this phone (or a guardian consent is missing); the
+    // loop has stopped live video and takes no snapshots until consent is recorded.
     // cameraFacing: the snapshot camera ('back' or 'front'), sent with each snapshot.
-    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia, cameraFacing = 'back'} = options;
+    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia, onConsent, cameraFacing = 'back'} = options;
     this.onCleanupFailure = onTerminal;
     if (this.cleanupFailed) { onTerminal(CLEANUP_FAILED); return; }
     const generation = this.generation;
@@ -189,6 +207,17 @@ export class PhoneSession {
         }
         exam = examState(status);
         if (exam === 'ended') { report({state: 'waiting'}); terminal('Your exam session has ended. Camera sharing has stopped.'); return; }
+        // Consent (#123): the server reports what it accepts from this phone. Nothing
+        // is captured without it; the app shows the notice again.
+        const refusal = status.guardian_consent_required === true ? {kind: 'guardian', message: GUARDIAN_WAIT}
+          : status.consent && typeof status.consent === 'object' && (status.consent.snapshot === false || status.consent.live_video === false) ? {kind: 'consent', message: CONSENT_AGAIN} : null;
+        if (refusal) {
+          captureAllowed = false;
+          media?.stop('consent');
+          report({state: 'waiting', message: refusal.message});
+          onConsent?.(refusal);
+          return;
+        }
         if (status.may_capture !== true || status.camera_enabled !== true) {
           const message = status.camera_enabled === false ? 'Your exam policy has camera sharing turned off.'
             : status.desired === 'PAUSED' || status.observed === 'PAUSED' ? 'Your exam is paused. Camera sharing is off.'
@@ -196,9 +225,10 @@ export class PhoneSession {
             : status.laptop_ready === false ? 'Waiting for your laptop to reconnect and pass its camera checks.'
             : 'Waiting for your invigilator to start the exam. Camera sharing is off.';
           captureAllowed = false;
-          // A pre-exam check on screen keeps its live video (the server issues
-          // media tokens in READY); otherwise live video stops before the exam.
-          if (exam === 'waiting' && keepMedia?.()) report({state: 'waiting', message: 'Pre-exam check in progress. Live video is on while you do it.'});
+          // A check on screen keeps its live video (the server issues media
+          // tokens in READY and IN_EXAM): a pre-exam check, or the in-exam
+          // re-scan while the laptop is not ready (#13). Otherwise live video stops.
+          if (exam !== 'paused' && keepMedia?.()) report({state: 'waiting', message: exam === 'waiting' ? 'Pre-exam check in progress. Live video is on while you do it.' : 'Check in progress. Live video is on while you do it.'});
           else { media?.stop(exam === 'paused' ? 'paused' : 'not_capturing'); report({state: 'waiting', message}); }
           return;
         }
@@ -242,6 +272,9 @@ export class PhoneSession {
         }
         if (!current()) return;
         const {response, body} = upload;
+        // Consent refusals (#123) before the generic 401/403: they keep the pairing.
+        const refused = consentRefusal(response.status, body);
+        if (refused) { captureAllowed = false; media?.stop('consent'); report({state: 'waiting', message: refused.message}); onConsent?.(refused); return; }
         if ([401, 403].includes(response.status)) { terminal('Your phone pairing expired or was revoked. Camera sharing has stopped. Ask your invigilator for a new code.'); return; }
         if (response.status === 409) { captureAllowed = false; report({state: 'waiting', message: 'Your exam state changed. Camera sharing is paused while the state is checked.'}); return; }
         if (response.status !== 201 || body.stored !== true || !body.asset_id) {

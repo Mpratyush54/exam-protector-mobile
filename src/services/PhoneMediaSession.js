@@ -68,6 +68,23 @@ export class PhoneMediaSession {
     this.status = MEDIA_OFF;
     this.retryAt = 0;
     this.onChange = null;
+    this.checking = false;
+  }
+
+  /**
+   * A check is open (#13): the native engine pauses front-camera glances so the
+   * check's video (and the placement still) is the back camera throughout. Sent
+   * now and again each time live video starts, so it also holds for a session
+   * that starts after the check opened.
+   */
+  setChecking(checking) {
+    this.checking = !!checking;
+    this._sendChecking();
+  }
+
+  _sendChecking() {
+    if (!this.native?.setChecking) return;
+    Promise.resolve().then(() => this.native.setChecking(this.checking)).catch(() => {});
   }
 
   get supported() { return !!(this.native?.start && this.native?.stop && this.fetch); }
@@ -127,6 +144,16 @@ export class PhoneMediaSession {
       return;
     }
     if (generation !== this.generation) return;
+    // Consent (#123): 403 CONSENT_REQUIRED or 409 GUARDIAN_CONSENT_REQUIRED. No retry
+    // until consent is recorded again; onConsent lets the app show the notice.
+    const code = result.body && typeof result.body === 'object' ? result.body.code : '';
+    if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
+      this._fallback(result.status === 403 ? 'consent_required' : 'guardian_consent_required');
+      this.retryAt = Number.POSITIVE_INFINITY;
+      this.fallbackAt = Number.POSITIVE_INFINITY;
+      this.onConsent?.({kind: result.status === 403 ? 'consent' : 'guardian', message: typeof result.body?.error === 'string' ? result.body.error : ''});
+      return;
+    }
     if (result.status !== 200) { this._fallback(result.status === 409 ? 'not_allowed' : result.status === 503 ? 'not_configured' : `http_${result.status}`); return; }
     if (!validGrant(result.body, this.development)) { this._fallback('invalid_grant'); return; }
     this._goLive(result.body, generation);
@@ -140,6 +167,7 @@ export class PhoneMediaSession {
     // Give the snapshot camera view time to unmount and release the camera.
     this._timer(() => {
       if (generation !== this.generation) return;
+      this._sendChecking();
       Promise.resolve()
         .then(() => this.native.start({url: grant.url, token: grant.token, ...MEDIA_OPTIONS}))
         .catch(error => { if (generation === this.generation) this._fallback(error?.code || 'start_failed'); });

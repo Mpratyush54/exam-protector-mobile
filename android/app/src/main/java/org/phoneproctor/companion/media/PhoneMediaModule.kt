@@ -21,14 +21,15 @@ import org.phoneproctor.companion.WindowState
 /**
  * JavaScript API (interop layer, like ScreenAwake and EvidenceImage):
  *   start({url, token, preferDual, backResolution: '1280x720', frontResolution: '640x480', fps})
- *   stop(), refreshToken(token), diagnostics(), captureStill() -> {base64, bytes, width, height}
+ *   stop(), refreshToken(token), setChecking(bool), diagnostics(), captureStill() -> {base64, bytes, width, height}
  * Events on DeviceEventEmitter / NativeEventEmitter, name "PhoneMediaEvent", body {type, ...}:
  *   state {state: connecting|connected|reconnecting|disconnected|error, reason}
  *   cameraMode {mode: dual|back-only-switching|back-only}
  *   trackPublished {name, sid, ...}
  *   error {code, message, fatal}
  *   glance {camera}, thermal {status, fps}, rotation {rotation}
- *   error CAMERA_STALLED (not fatal) {camera, ageMs}: no frame for 3 s; the camera is being rebound
+ *   error CAMERA_STALLED (not fatal) {camera, ageMs, disabled, blank}: no frame for 3 s, or blank
+ *     (near-black, flat) frames for 5 s; the camera is being rebound
  *   cameraRecovered {camera}: frames flow again after a rebind
  *   trackUnpublished {reason, camera}: the rebind failed; tracks are down and the session restarts
  *   cameraState {camera, state, error, critical}: CameraX reported a camera error
@@ -117,6 +118,11 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
       unwatchActivity()
       promise.resolve(null)
     }
+  }
+
+  /** A check is open on screen: pause front-camera glances (kept across sessions, #13). */
+  @ReactMethod fun setChecking(checking: Boolean) {
+    main.post { engine().setChecking(checking) }
   }
 
   @ReactMethod fun refreshToken(token: String) {

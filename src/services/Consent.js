@@ -10,6 +10,13 @@
 // back to its built-in consent copy and pairs without recording. A network
 // failure is retried once.
 //
+// Consent is enforced by the server (Phone-Proctor #123, server/src/consent-gate.ts):
+// nothing is captured until the record is stored (201), so the app starts no
+// camera, live video or snapshots before that. 409 NOTICE_MISMATCH / NOTICE_RETIRED
+// (a retired notice such as phone.live_video.v2) mean: reload the notices and
+// ask again. 409 GUARDIAN_CONSENT_REQUIRED (a minor without the guardian consent
+// reference) blocks until staff record it. A later granted:false withdraws.
+//
 // No React Native imports: fetch is injected so this is unit-tested in Node.
 
 export const PHONE_CAPABILITIES = Object.freeze(['live_video', 'snapshot']);
@@ -69,13 +76,32 @@ export async function fetchConsentNotices({apiBase, fetch, locale = 'en', ...opt
   return notices.length ? {status: 'ok', notices} : {status: 'error', message: NOTICES_UNAVAILABLE};
 }
 
+export const CONSENT_FAILED = 'Your agreement could not be recorded by the exam server, so sharing has not started. Check your connection and try again.';
+export const CONSENT_RELOAD = 'The consent notice on your exam server has changed. Read the new notice below and agree again to start sharing.';
+export const GUARDIAN_REQUIRED = 'This candidate is under 18. Your invigilator must record your parent or guardian’s consent before this phone can share. Ask your invigilator, then try again.';
+export const CONSENT_AGAIN = 'The exam server has no agreement from you for sharing this phone’s camera. Read the notice below and agree again to continue.';
+export const WITHDRAWN = 'You withdrew your consent. This phone’s camera is off and your invigilator has been told. To share again, read the notice below and agree.';
+export const WITHDRAW_FAILED = 'The camera is off, but the exam server has not received your withdrawal yet. Check your connection and send it again.';
+
+const serverText = body => {
+  const text = body && typeof body === 'object' ? body.error || body.message : '';
+  return typeof text === 'string' && text.trim() && text.length < 400 ? text.trim() : '';
+};
+
 /**
- * Records the consent the student gave for these notices. Never throws. Resolves
- * 'recorded' (201) | 'unsupported' (404) | 'mismatch' (409 NOTICE_MISMATCH) | 'failed'.
+ * A refusal because of consent on any phone request (#123): 403 CONSENT_REQUIRED
+ * (show the notice again) or 409 GUARDIAN_CONSENT_REQUIRED. null otherwise.
  */
-export async function recordConsent({apiBase, credential, notices, answeredAt, fetch, ...options}) {
-  if (!apiBase || !credential?.session_id || !Array.isArray(notices) || !notices.length) return 'failed';
-  const body = {consents: notices.map(n => ({notice_id: n.id, notice_sha256: n.sha256, granted: true, locale: n.locale, answered_at: Math.round(answeredAt)}))};
+export function consentRefusal(status, body) {
+  const code = body && typeof body === 'object' ? body.code : '';
+  if (status === 403 && code === 'CONSENT_REQUIRED') return {kind: 'consent', message: CONSENT_AGAIN};
+  if (status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED') return {kind: 'guardian', message: serverText(body) || GUARDIAN_REQUIRED};
+  return null;
+}
+
+async function postConsent({apiBase, credential, notices, answeredAt, granted, fetch, ...options}) {
+  if (!apiBase || !credential?.session_id || !Array.isArray(notices) || !notices.length) return {status: 'failed', message: CONSENT_FAILED};
+  const body = {consents: notices.map(n => ({notice_id: n.id, notice_sha256: n.sha256, granted, locale: n.locale, answered_at: Math.round(answeredAt)}))};
   let result;
   try {
     result = await withRetry(fetch, `${apiBase}/api/v1/sessions/${encodeURIComponent(credential.session_id)}/consent`, {
@@ -83,9 +109,38 @@ export async function recordConsent({apiBase, credential, notices, answeredAt, f
       headers: {'content-type': 'application/json', 'authorization': `Bearer ${credential.refresh_token}`, 'x-device-credential-id': credential.device_credential_id},
       body: JSON.stringify(body),
     }, options);
-  } catch (_) { return 'failed'; }
-  if (result.status === 201 || result.ok) return 'recorded';
-  if (result.status === 404) return 'unsupported';
-  if (result.status === 409) return 'mismatch';
-  return 'failed';
+  } catch (_) { return {status: 'failed', message: CONSENT_FAILED}; }
+  if (result.status === 201 || result.ok) return {status: 'recorded', message: ''};
+  if (result.status === 404) return {status: 'unsupported', message: ''};
+  const refusal = consentRefusal(result.status, result.body);
+  if (refusal?.kind === 'guardian') return {status: 'guardian', message: refusal.message};
+  if (result.status === 409 && result.body?.code === 'NOTICE_RETIRED') return {status: 'retired', message: CONSENT_RELOAD};
+  if (result.status === 409) return {status: 'mismatch', message: CONSENT_RELOAD};
+  return {status: 'failed', message: CONSENT_FAILED};
+}
+
+/**
+ * Records the consent the student gave for these notices. Never throws. Resolves
+ * {status, message}: status 'recorded' (201) | 'unsupported' (404: older server)
+ * | 'mismatch' (409 NOTICE_MISMATCH) | 'retired' (409 NOTICE_RETIRED) | 'guardian'
+ * (409 GUARDIAN_CONSENT_REQUIRED) | 'failed'; message is what to show ('' when recorded).
+ * Only 'recorded' and 'unsupported' may start capture.
+ */
+export function submitConsent(options) {
+  return postConsent({...options, granted: true});
+}
+
+/** Same as submitConsent, resolving the status only. */
+export async function recordConsent(options) {
+  return (await submitConsent(options)).status;
+}
+
+/**
+ * Withdraws consent for these notices (granted:false). The caller has already
+ * stopped the camera, live video and snapshots; the server evicts the LiveKit
+ * participant and refuses further captures. Resolves {status, message}.
+ */
+export async function withdrawConsent(options) {
+  const result = await postConsent({...options, granted: false});
+  return result.status === 'recorded' || result.status === 'unsupported' ? result : {status: 'failed', message: WITHDRAW_FAILED};
 }
