@@ -144,6 +144,16 @@ export class PhoneMediaSession {
       return;
     }
     if (generation !== this.generation) return;
+    // Consent (#123): 403 CONSENT_REQUIRED or 409 GUARDIAN_CONSENT_REQUIRED. No retry
+    // until consent is recorded again; onConsent lets the app show the notice.
+    const code = result.body && typeof result.body === 'object' ? result.body.code : '';
+    if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
+      this._fallback(result.status === 403 ? 'consent_required' : 'guardian_consent_required');
+      this.retryAt = Number.POSITIVE_INFINITY;
+      this.fallbackAt = Number.POSITIVE_INFINITY;
+      this.onConsent?.({kind: result.status === 403 ? 'consent' : 'guardian', message: typeof result.body?.error === 'string' ? result.body.error : ''});
+      return;
+    }
     if (result.status !== 200) { this._fallback(result.status === 409 ? 'not_allowed' : result.status === 503 ? 'not_configured' : `http_${result.status}`); return; }
     if (!validGrant(result.body, this.development)) { this._fallback('invalid_grant'); return; }
     this._goLive(result.body, generation);

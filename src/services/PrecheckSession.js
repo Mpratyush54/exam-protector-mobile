@@ -283,6 +283,15 @@ export class PrecheckSession {
       this.refresh();
       return {ok: true, state: result.body?.state, startedAt: result.body?.started_at};
     }
+    // Consent (#123): the checks capture the phone cameras, so they need the live-video consent.
+    const code = result.body && typeof result.body === 'object' ? result.body.code : '';
+    if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
+      const kind = result.status === 403 ? 'consent' : 'guardian';
+      const message = kind === 'consent' ? 'The exam server has no agreement from you for sharing this phone’s camera. Agree to the notice again to do this check.'
+        : errorText(result.body, 'Your invigilator must record your parent or guardian’s consent before the checks can start.');
+      this.onConsent?.({kind, message});
+      return {ok: false, consent: kind, message};
+    }
     if (result.status === 409) { await this.refresh(); return {ok: false, conflict: true, message: errorText(result.body, CONFLICT)}; }
     if (result.status === 413) return {ok: false, message: 'The photo was too large for the server. Try again.'};
     if (result.status === 404) { await this.refresh(); return {ok: false, message: 'The exam server does not offer this check. Ask your invigilator.'}; }
