@@ -1,6 +1,6 @@
 import React from 'react';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
-import {Armchair, Camera, CameraOff, Clock, CloudCheck, Ear, GraduationCap, Link2, RefreshCw, RotateCw, Server, SquareDashed, Video} from 'lucide-react-native';
+import {Armchair, Camera, CameraOff, Clock, CloudCheck, Ear, GraduationCap, Link2, RotateCw, Server, SquareDashed, Video} from 'lucide-react-native';
 import NetworkStatus from '../components/NetworkStatus';
 import {Button, Chip, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {STEP_TITLES, canStart, stepChip, stepMessage} from '../services/PrecheckSession';
@@ -70,7 +70,7 @@ function headline({paired, exam, snapshot, connection, live, checksPending}) {
 
 export default function StatusScreen(props) {
   const t = useTheme();
-  const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onChangeCamera, onStop,
+  const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onStop,
     address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice} = props;
   const live = paired && media?.mode === 'live';
   const showChecks = paired && exam === 'waiting' && checks?.supported === true && checks.steps.length > 0;
@@ -105,7 +105,6 @@ export default function StatusScreen(props) {
         <View style={[s.previewLabel, {backgroundColor: t.scrim}]}><Text style={[type.caption, {color: t.onScrim}]}>{previewLabel(cameraType, media)}</Text></View>
       </View>
       <View style={{height: spacing.sm}}/>
-      {!live && <Row icon={RefreshCw} iconColor={t.icon.grey} title="Change camera view" chevron onPress={onChangeCamera} accessibilityHint="Asks for confirmation before switching cameras"/>}
     </Section>}
 
     {!!address && paired && <Text style={[type.caption, {color: t.muted, textAlign: 'center', marginTop: spacing.lg}]} numberOfLines={2}>{address}</Text>}
