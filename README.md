@@ -19,7 +19,7 @@ No audio or motion data is collected, and the app does not request the microphon
 
 ## Stack
 
-Bare React Native 0.88.1 (New Architecture, Hermes, no Expo) with a checked-in native Android project: targetSdk 36, compileSdk 37, NDK 27.1, 16 KB page-size compatible native libraries, edge-to-edge layout. Application ID `org.phoneproctor.companion` (a placeholder to confirm before the first Play upload). Camera access uses `react-native-camera-kit`, patched through `patch-package` (see `patches/`) for silent capture. Release builds are minified with R8 and must be signed with an upload key supplied through environment variables or `~/.gradle/gradle.properties`; they never fall back to the debug key. There is no iOS project in this repository.
+Bare React Native 0.88.1 (New Architecture, Hermes, no Expo) with a checked-in native Android project: targetSdk 36, compileSdk 37, NDK 27.1, 16 KB page-size compatible native libraries, edge-to-edge layout. Application ID `org.phoneproctor.companion` (confirmed by the owner). Camera access uses `react-native-camera-kit`, patched through `patch-package` (see `patches/`) for silent capture. Release builds are minified with R8 and are signed with an upload key supplied through environment variables or `~/.gradle/gradle.properties`; without it they fall back to the development key and are marked `-devsigned` (set `PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true` to fail instead; see docs/SETUP.md). There is no iOS project in this repository.
 
 ## Development
 
