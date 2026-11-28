@@ -125,6 +125,18 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
    */
   private var cameraDisabled = false
   /**
+   * ERROR_CAMERA_DISABLED was seen at some point in this engine's lifetime (#13), not
+   * just this session. After a session restart the camera can reopen without any
+   * error and stream blank frames, so while this is set a single blank sample counts
+   * as stalled (otherwise blank frames must last [BLANK_STALL_MS]).
+   */
+  private var cameraDisabledSeen = false
+  /** Per track: elapsedRealtime of the first blank sample in the current run of blank samples. */
+  private val blankSince = mutableMapOf<String, Long>()
+  private var blankJob: Job? = null
+  /** elapsedRealtime since which the current session has been connected without a camera stall (0: not connected). */
+  private var healthySince = 0L
+  /**
    * A check is open on screen (JS setChecking, #13): front-camera glances pause, and one
    * in progress ends early, so the check's video and its still are the back camera.
    * Kept across sessions: the check may open before live video starts.
@@ -190,8 +202,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) { e }
+      // Only a session that stayed connected without a camera stall for STABLE_MS resets
+      // the count: one that connects and then stalls again and again (camera privacy
+      // toggle, blank video) must still reach MAX_RETRIES (#13).
+      val healthyFor = if (connected.isCompleted && healthySince != 0L) SystemClock.elapsedRealtime() - healthySince else 0L
       teardown()
-      if (connected.isCompleted) failures = 0
+      if (healthyFor >= STABLE_MS) failures = 0
       val error = outcome as? MediaError ?: MediaError("CONNECT_FAILED", outcome?.message ?: "The connection ended.", true)
       failures++
       if (!error.retry || failures > MAX_RETRIES) {
@@ -217,6 +233,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
       throw MediaError("NO_CAMERA_PERMISSION", "Camera permission is not granted.", false)
     }
     setState(if (retrying) "reconnecting" else "connecting")
+    healthySince = 0L
     val provider = awaitProvider().also { provider = it }
     val owner = SessionOwner().also { owner = it }
     val room = LiveKit.create(
@@ -267,6 +284,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     else bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA).also { backPreview = it }
     watchSince = SystemClock.elapsedRealtime()
     if (!awaitFrames(back, FIRST_FRAME_TIMEOUT_MS)) throw MediaError("CAMERA_UNAVAILABLE", "The back camera did not start.", true)
+    // The camera was turned off by the privacy toggle earlier: it may reopen without an
+    // error but deliver blank frames. Do not publish blank video as a working camera.
+    if (cameraDisabledSeen && sampleLuma(backTrack)?.blank != false) {
+      Log.w(TAG, "back camera blank at start (camera disabled seen)")
+      throw MediaError("CAMERA_STALLED", "The camera is sending blank video. It may be turned off in the phone's settings.", true)
+    }
 
     // Publish. The front track stays published (muted) in switching mode: unpublishing a
     // camera track makes the server report the phone's camera stream as lost.
@@ -289,12 +312,14 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     setCameraMode(mode)
     setState("connected")
     connected.complete(Unit)
+    healthySince = SystemClock.elapsedRealtime()
     if (mode == "back-only-switching") switchJob = scope.launch {
       try { glances(cfg, provider, owner) } catch (e: MediaError) { dropped.complete(e) }
     }
     watchdogJob = scope.launch {
       try { watchFrames(cfg, provider, owner, room) } catch (e: MediaError) { dropped.complete(e) }
     }
+    blankJob = scope.launch { sampleBlank() }
 
     val error = dropped.await()
     throw error
@@ -442,12 +467,18 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         val now = SystemClock.elapsedRealtime()
         val limit = if (cameraErrorAt != 0L) CAMERA_ERROR_STALL_MS else STALL_MS
         val disabled = cameraDisabled && now - maxOf(cameraErrorAt, watchSince) > CAMERA_ERROR_STALL_MS
+        // Frames that are near-black and flat for BLANK_STALL_MS (one sample once the camera
+        // was seen disabled) count as no frames: the privacy toggle, a covered lens.
+        val blankLimit = if (cameraDisabledSeen) 0L else BLANK_STALL_MS
+        val blank = watched.firstOrNull { c -> blankSince[c.trackName]?.let { now - maxOf(it, watchSince) >= blankLimit } == true }
         val late = watched.firstOrNull { now - maxOf(it.lastFrameAtMs, watchSince) > limit }
-          ?: (if (disabled) backCapturer else null) ?: return@withLock null
+          ?: (if (disabled) backCapturer else null) ?: blank ?: return@withLock null
         val ageMs = now - maxOf(late.lastFrameAtMs, watchSince)
-        Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms${if (disabled) " (camera disabled)" else ""}; rebinding")
+        val isBlank = late === blank
+        healthySince = now
+        Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms${if (disabled) " (camera disabled)" else ""}${if (isBlank) " (blank frames)" else ""}; rebinding")
         emit("error", mapOf("code" to "CAMERA_STALLED", "message" to "The camera stopped sending video. Restarting it.", "fatal" to false,
-          "camera" to late.trackName, "ageMs" to ageMs, "disabled" to disabled))
+          "camera" to late.trackName, "ageMs" to ageMs, "disabled" to disabled, "blank" to isBlank))
         if (rebind(cfg, provider, owner)) {
           Log.i(TAG, "camera recovered after rebind")
           emit("cameraRecovered", mapOf("camera" to late.trackName))
@@ -481,15 +512,66 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         awaitFrames(back, REBIND_TIMEOUT_MS)
       } && !cameraDisabled && run {
         // Frames alone are not enough: a disabled camera sends blank frames. Let the
-        // camera state settle, then require that no disabled error arrived.
+        // camera state settle, then require that no disabled error arrived and that
+        // the frames are not blank.
         delay(REBIND_SETTLE_MS)
-        !cameraDisabled
+        !cameraDisabled && watchedTracks().all { sampleLuma(it)?.blank == false }
       }
     } catch (e: MediaError) {
       Log.w(TAG, "rebind failed: ${e.message}")
       false
     } finally {
       watchSince = SystemClock.elapsedRealtime()
+      blankSince.clear()
+    }
+  }
+
+  private fun watchedTracks(): List<LocalVideoTrack> = if (concurrent) listOfNotNull(backTrack, frontTrack) else listOfNotNull(backTrack)
+
+  /**
+   * Blank-frame detection (#13): about every [BLANK_SAMPLE_MS], one frame of each
+   * streaming track is reduced to its luma mean and variance. A camera turned off by
+   * the privacy toggle keeps delivering frames, but they are black and flat.
+   */
+  private suspend fun sampleBlank() {
+    while (true) {
+      delay(BLANK_SAMPLE_MS)
+      if (cameraLock.isLocked) continue // switching cameras: the glance or rebind checks its own frames
+      for (track in watchedTracks()) {
+        val luma = sampleLuma(track) ?: continue
+        val name = track.name
+        if (luma.blank) {
+          if (blankSince[name] == null) {
+            blankSince[name] = SystemClock.elapsedRealtime()
+            Log.w(TAG, "blank frames on $name: luma mean ${"%.1f".format(luma.mean)}, variance ${"%.1f".format(luma.variance)}")
+          }
+        } else if (blankSince.remove(name) != null) Log.i(TAG, "frames on $name are no longer blank")
+      }
+    }
+  }
+
+  /** Luma statistics of the next frame [track] sends; null if none came in time. */
+  private suspend fun sampleLuma(track: LocalVideoTrack): FrameLuma? = try {
+    withTimeoutOrNull(LUMA_SAMPLE_TIMEOUT_MS) {
+      onNextFrame(track) { frame ->
+        val i420 = frame.buffer.toI420() ?: return@onNextFrame null
+        try { FrameLuma.of(i420) } finally { i420.release() }
+      }
+    }
+  } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.d(TAG, "luma sample: ${e.message}"); null }
+
+  /** Runs [read] on the next frame [track] delivers, on the capture thread (where the texture can be read back). */
+  private suspend fun <T> onNextFrame(track: LocalVideoTrack, read: (VideoFrame) -> T): T {
+    val result = CompletableDeferred<T>()
+    val taken = AtomicBoolean(false)
+    val sink = VideoSink { frame ->
+      if (!taken.compareAndSet(false, true)) return@VideoSink
+      try { result.complete(read(frame)) } catch (e: Throwable) { result.completeExceptionally(e) }
+    }
+    track.addRenderer(sink)
+    try { return result.await() } finally {
+      taken.set(true)
+      try { track.removeRenderer(sink) } catch (_: Exception) { }
     }
   }
 
@@ -498,10 +580,11 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     val live = info.cameraState
     if (observedStates.any { it.first === live }) return
     val observer = Observer<CameraState> { state ->
-      // Sticky for the session: with the privacy toggle on, the camera reopens without an
-      // error but delivers blank frames. The session restart (teardown) clears it.
+      // cameraDisabled is sticky for the session (the restart clears it); cameraDisabledSeen
+      // for the engine's lifetime: with the privacy toggle on, the camera reopens without
+      // an error but delivers blank frames, which blank-frame detection then catches.
       val error = state.error ?: return@Observer
-      if (error.code == CameraState.ERROR_CAMERA_DISABLED) cameraDisabled = true
+      if (error.code == CameraState.ERROR_CAMERA_DISABLED) { cameraDisabled = true; cameraDisabledSeen = true }
       cameraErrorAt = SystemClock.elapsedRealtime()
       Log.w(TAG, "camera state ${state.type} error ${error.code} (${error.type}) on $trackName")
       emit("cameraState", mapOf("camera" to trackName, "state" to state.type.name, "error" to cameraErrorName(error.code),
@@ -626,27 +709,14 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
 
   private class RawStill(val nv21: ByteArray, val width: Int, val height: Int, val rotation: Int)
 
-  /** Runs [read] on the next frame [track] delivers, on the capture thread (where the texture can be read back). */
-  private suspend fun <T> onNextFrame(track: LocalVideoTrack, read: (VideoFrame) -> T): T {
-    val result = CompletableDeferred<T>()
-    val taken = AtomicBoolean(false)
-    val sink = VideoSink { frame ->
-      if (!taken.compareAndSet(false, true)) return@VideoSink
-      try { result.complete(read(frame)) } catch (e: Throwable) { result.completeExceptionally(e) }
-    }
-    track.addRenderer(sink)
-    try { return result.await() } finally {
-      taken.set(true)
-      try { track.removeRenderer(sink) } catch (_: Exception) { }
-    }
-  }
-
   // ------------------------------------------------------------------ teardown
 
   private fun teardown() {
     switchJob?.cancel(); switchJob = null
     eventsJob?.cancel(); eventsJob = null
     watchdogJob?.cancel(); watchdogJob = null
+    blankJob?.cancel(); blankJob = null
+    blankSince.clear()
     observedStates.forEach { (live, observer) -> live.removeObserver(observer) }
     observedStates.clear()
     cameraErrorAt = 0L
@@ -717,7 +787,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     "backFrames" to backCapturer?.deliveredFrames, "frontFrames" to frontCapturer?.deliveredFrames,
     "backLastFrameAgeMs" to backCapturer?.lastFrameAtMs?.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it },
     "targetRotation" to targetRotation * 90,
-    "checking" to checking,
+    "checking" to checking, "cameraDisabledSeen" to cameraDisabledSeen, "blankTracks" to blankSince.keys.joinToString(","),
     "backResolution" to backCapturer?.resolution?.toString(), "frontResolution" to frontCapturer?.resolution?.toString(),
   )
 
@@ -742,6 +812,13 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     const val BACK_BITRATE = 1_200_000
     const val FRONT_BITRATE = 500_000
     const val MAX_RETRIES = 3
+    /** A session connected this long without a camera stall resets the failure count. */
+    const val STABLE_MS = 60_000L
+    /** Blank-frame detection: one luma sample per streaming track this often. */
+    const val BLANK_SAMPLE_MS = 2_000L
+    /** Near-black, flat frames for this long count as a stalled camera. */
+    const val BLANK_STALL_MS = 5_000L
+    const val LUMA_SAMPLE_TIMEOUT_MS = 1_000L
     const val CHECKING_POLL_MS = 250L
     val RETRY_BACKOFF_MS = longArrayOf(1_000, 3_000, 8_000)
 

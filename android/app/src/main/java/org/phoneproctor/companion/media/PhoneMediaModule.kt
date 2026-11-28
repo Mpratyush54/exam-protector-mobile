@@ -28,7 +28,8 @@ import org.phoneproctor.companion.WindowState
  *   trackPublished {name, sid, ...}
  *   error {code, message, fatal}
  *   glance {camera}, thermal {status, fps}, rotation {rotation}
- *   error CAMERA_STALLED (not fatal) {camera, ageMs}: no frame for 3 s; the camera is being rebound
+ *   error CAMERA_STALLED (not fatal) {camera, ageMs, disabled, blank}: no frame for 3 s, or blank
+ *     (near-black, flat) frames for 5 s; the camera is being rebound
  *   cameraRecovered {camera}: frames flow again after a rebind
  *   trackUnpublished {reason, camera}: the rebind failed; tracks are down and the session restarts
  *   cameraState {camera, state, error, critical}: CameraX reported a camera error
