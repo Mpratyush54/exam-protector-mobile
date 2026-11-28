@@ -15,6 +15,7 @@ import {CHECKS_IDLE, PrecheckSession} from './src/services/PrecheckSession';
 import {recordConsent} from './src/services/Consent';
 import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
+import {pairingPermissionResult, pairingPermissions} from './src/services/Permissions';
 import {spacing, type, useTheme} from './src/theme';
 
 const LEFT_APP = 'Sharing stopped because you left the app or turned off the screen. Ask your invigilator for a new pairing code to continue.';
@@ -77,6 +78,7 @@ function PhoneProctor() {
   const [selfTest, setSelfTest] = useState(null);
   const [checks, setChecks] = useState(CHECKS_IDLE);
   const [openCheck, setOpenCheck] = useState(null);
+  const [permissionNotice, setPermissionNotice] = useState('');
   const mediaRef = useRef(null);
   if (!mediaRef.current) mediaRef.current = createMediaSession();
   const precheckRef = useRef(null);
@@ -109,7 +111,7 @@ function PhoneProctor() {
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
-    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); }
+    if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); setPermissionNotice(''); }
   }
   async function leaveIfBackgrounded() {
     // camera-kit requests the camera permission itself if it is missing when
@@ -168,12 +170,15 @@ function PhoneProctor() {
     try {
       const target = normalizeApiBase(value,__DEV__);
       if (Platform.OS === 'android') {
-        const permissions = [PermissionsAndroid.PERMISSIONS.CAMERA];
+        // Camera (required) and, on Android 13+, notifications for the "Live video is on" notice (optional).
+        const permissions = pairingPermissions(Platform.Version);
         permissionFlow.current = true;
         let granted;
         try { granted = await PermissionsAndroid.requestMultiple(permissions); } finally { permissionFlow.current = false; }
         if (attempt !== generation.current) return;
-        if (permissions.some(p => granted[p] !== PermissionsAndroid.RESULTS.GRANTED)) throw new Error('Camera permission was denied. Allow camera access for Phone Proctor in Android Settings, then try again.');
+        const checked = pairingPermissionResult(permissions, granted, PermissionsAndroid.RESULTS.GRANTED);
+        if (checked.error) throw new Error(checked.error);
+        setPermissionNotice(checked.notice);
       }
       if (attempt !== generation.current) return;
       apiBaseRef.current=target;
@@ -248,7 +253,7 @@ function PhoneProctor() {
     preview: devPreview.snapshot.captureAllowed && <View style={[s.devCamera, {backgroundColor: t.scrim}]}><Text style={[type.footnote, {color: t.onScrim}]}>Development preview: no camera</Text></View>,
     onStop: () => setPreviewIndex(0), onChangeCamera: () => {},
   } : {
-    paired: active, snapshot, connection, exam, lastStoredAt, error, address, media,
+    paired: active, snapshot, connection, exam, lastStoredAt, error, address, media, permissionNotice,
     // Exactly one owner of the camera: the live stream (native) or the snapshot view.
     preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={cameraType} onError={onCameraError}/> : null,
     onStop: confirmStop, onChangeCamera: changeCamera,

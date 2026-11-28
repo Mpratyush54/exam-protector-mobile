@@ -71,7 +71,7 @@ function headline({paired, exam, snapshot, connection, live, checksPending}) {
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onChangeCamera, onStop,
-    address, devPreview, onGoToPair, media, checks, onOpenCheck} = props;
+    address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice} = props;
   const live = paired && media?.mode === 'live';
   const showChecks = paired && exam === 'waiting' && checks?.supported === true && checks.steps.length > 0;
   const [title, subtitle] = headline({paired, exam, snapshot, connection, live, checksPending: showChecks && !checks.ready});
@@ -81,6 +81,7 @@ export default function StatusScreen(props) {
     <LargeTitle title={title} subtitle={subtitle} live/>
     {paired && !!snapshot.message && <Notice tone={snapshot.state === 'error' ? 'error' : 'warn'}>{snapshot.message}</Notice>}
     {!!error && <Notice tone={paired ? 'warn' : exam === 'ended' ? 'neutral' : 'error'} role="alert">{error}</Notice>}
+    {paired && !!permissionNotice && <Notice tone="info">{permissionNotice}</Notice>}
     {!paired && exam !== 'ended' && <Button style={{marginTop: spacing.lg}} variant="secondary" label="Go to Pair" onPress={onGoToPair}/>}
     {showChecks && <ChecksSection checks={checks} onOpenCheck={onOpenCheck}/>}
 

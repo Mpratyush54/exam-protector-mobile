@@ -8,6 +8,12 @@
          live video is published from the foreground app during an exam. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Android 13+: asked at pairing so the ongoing "Live video is on" notice is visible (#10).
+         Optional: live video works without it. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- No microphone foreground-service type: the phone never captures audio (published consent
+         notice), so FOREGROUND_SERVICE_MICROPHONE and RECORD_AUDIO stay out of the manifest. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
     <!-- LiveKit declares audio permissions; this app never publishes or records audio. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
