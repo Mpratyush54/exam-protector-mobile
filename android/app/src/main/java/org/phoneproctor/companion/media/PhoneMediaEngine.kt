@@ -53,6 +53,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -60,6 +61,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoSink
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -122,6 +124,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
    * so it counts as stalled even while frames arrive, and a rebind does not recover it.
    */
   private var cameraDisabled = false
+  /**
+   * A check is open on screen (JS setChecking, #13): front-camera glances pause, and one
+   * in progress ends early, so the check's video and its still are the back camera.
+   * Kept across sessions: the check may open before live video starts.
+   */
+  @Volatile private var checking = false
   private val observedStates = mutableListOf<Pair<LiveData<CameraState>, Observer<CameraState>>>()
 
   // Target rotation for the camera use cases: follows how the phone is held.
@@ -152,6 +160,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   }
 
   fun refreshToken(token: String) { if (config != null) latestToken = token }
+
+  fun setChecking(value: Boolean) {
+    if (checking == value) return
+    checking = value
+    Log.i(TAG, if (value) "check open: front camera views paused" else "check closed: front camera views resume")
+  }
 
   /** Stops publishing and releases cameras, encoders and the connection. */
   fun stop(emitState: Boolean = true, reason: String? = null) {
@@ -363,7 +377,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     val front = frontCapturer ?: return
     while (true) {
       delay(Random.nextLong(cfg.glanceMinMs, cfg.glanceMaxMs + 1))
-      val showed = cameraLock.withLock { glance(cfg, provider, owner, back, front) }
+      // No front camera view while a check is open; after it closes, wait a full interval again.
+      if (checking) {
+        while (checking) delay(CHECKING_POLL_MS)
+        continue
+      }
+      val showed = cameraLock.withLock { if (checking) true else glance(cfg, provider, owner, back, front) }
       if (!showed) {
         emit("error", mapOf("code" to "FRONT_CAMERA_FAILED", "message" to "The front camera did not start; continuing with the back camera only.", "fatal" to false))
         setCameraMode("back-only")
@@ -385,7 +404,8 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
       frontPublication?.muted = false
       activeTrack = frontTrack
       emit("glance", mapOf("camera" to "front", "durationMs" to duration))
-      delay(duration)
+      // Ends early when a check opens.
+      withTimeoutOrNull(duration) { while (!checking) delay(CHECKING_POLL_MS) }
       frontPublication?.muted = true
     }
     frontUse?.let { provider.unbind(it) }
@@ -574,33 +594,50 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   /**
    * One JPEG from the next back-camera frame being published (pre-exam
    * placement check). Silent: no capture use case, no shutter. [done] runs
-   * once, on a worker thread, with the still or an error.
+   * once, off the main thread, with the still or an error. Holds the camera
+   * lock, so it never takes a frame during a front-camera view or a rebind
+   * (it waits for one to finish, within [timeoutMs]).
    */
   fun captureStill(timeoutMs: Long, done: (Result<StillEncoder.Still>) -> Unit) {
-    val track = backTrack
-    if (track == null || state != "connected") { done(Result.failure(MediaError("NOT_LIVE", "Live video is not running.", true))); return }
-    val taken = AtomicBoolean(false)
-    lateinit var sink: VideoSink
-    val detach = { scope.launch { try { track.removeRenderer(sink) } catch (_: Exception) { } } }
-    sink = VideoSink { frame ->
-      if (!taken.compareAndSet(false, true)) return@VideoSink
-      // Runs on the capture thread, where the texture can be read back.
-      val i420 = try { frame.buffer.toI420() } catch (e: Exception) { null }
-      val rotation = frame.rotation
-      detach()
-      if (i420 == null) { done(Result.failure(MediaError("STILL_FAILED", "The camera frame could not be read.", true))); return@VideoSink }
-      val width = i420.width
-      val height = i420.height
-      val bytes = try { StillEncoder.nv21(i420) } finally { i420.release() }
-      Thread { done(runCatching { StillEncoder.encode(bytes, width, height, rotation) }) }.start()
-    }
-    try { track.addRenderer(sink) } catch (e: Exception) { done(Result.failure(MediaError("STILL_FAILED", e.message ?: "Could not read the camera.", true))); return }
+    if (backTrack == null || state != "connected") { done(Result.failure(MediaError("NOT_LIVE", "Live video is not running.", true))); return }
     scope.launch {
-      delay(timeoutMs)
-      if (taken.compareAndSet(false, true)) {
-        detach()
-        done(Result.failure(MediaError("STILL_TIMEOUT", "The camera did not deliver a frame in time.", true)))
+      val result: Result<StillEncoder.Still> = try {
+        withTimeoutOrNull(timeoutMs) {
+          cameraLock.withLock {
+            val track = backTrack
+            if (track == null || state != "connected") Result.failure(MediaError("NOT_LIVE", "Live video is not running.", true))
+            else {
+              val raw = onNextFrame(track) { frame ->
+                val i420 = frame.buffer.toI420() ?: throw MediaError("STILL_FAILED", "The camera frame could not be read.", true)
+                try { RawStill(StillEncoder.nv21(i420), i420.width, i420.height, frame.rotation) } finally { i420.release() }
+              }
+              withContext(Dispatchers.Default) { runCatching { StillEncoder.encode(raw.nv21, raw.width, raw.height, raw.rotation) } }
+            }
+          }
+        } ?: Result.failure(MediaError("STILL_TIMEOUT", "The camera did not deliver a frame in time.", true))
+      } catch (e: CancellationException) {
+        Result.failure(MediaError("NOT_LIVE", "Live video stopped.", true))
+      } catch (e: Exception) {
+        Result.failure(e as? MediaError ?: MediaError("STILL_FAILED", e.message ?: "Could not read the camera.", true))
       }
+      withContext(Dispatchers.Default) { done(result) }
+    }
+  }
+
+  private class RawStill(val nv21: ByteArray, val width: Int, val height: Int, val rotation: Int)
+
+  /** Runs [read] on the next frame [track] delivers, on the capture thread (where the texture can be read back). */
+  private suspend fun <T> onNextFrame(track: LocalVideoTrack, read: (VideoFrame) -> T): T {
+    val result = CompletableDeferred<T>()
+    val taken = AtomicBoolean(false)
+    val sink = VideoSink { frame ->
+      if (!taken.compareAndSet(false, true)) return@VideoSink
+      try { result.complete(read(frame)) } catch (e: Throwable) { result.completeExceptionally(e) }
+    }
+    track.addRenderer(sink)
+    try { return result.await() } finally {
+      taken.set(true)
+      try { track.removeRenderer(sink) } catch (_: Exception) { }
     }
   }
 
@@ -680,6 +717,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     "backFrames" to backCapturer?.deliveredFrames, "frontFrames" to frontCapturer?.deliveredFrames,
     "backLastFrameAgeMs" to backCapturer?.lastFrameAtMs?.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it },
     "targetRotation" to targetRotation * 90,
+    "checking" to checking,
     "backResolution" to backCapturer?.resolution?.toString(), "frontResolution" to frontCapturer?.resolution?.toString(),
   )
 
@@ -704,6 +742,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     const val BACK_BITRATE = 1_200_000
     const val FRONT_BITRATE = 500_000
     const val MAX_RETRIES = 3
+    const val CHECKING_POLL_MS = 250L
     val RETRY_BACKOFF_MS = longArrayOf(1_000, 3_000, 8_000)
 
     /** On-screen preview views (main thread only); told which track carries frames. */

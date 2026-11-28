@@ -21,7 +21,7 @@ import org.phoneproctor.companion.WindowState
 /**
  * JavaScript API (interop layer, like ScreenAwake and EvidenceImage):
  *   start({url, token, preferDual, backResolution: '1280x720', frontResolution: '640x480', fps})
- *   stop(), refreshToken(token), diagnostics(), captureStill() -> {base64, bytes, width, height}
+ *   stop(), refreshToken(token), setChecking(bool), diagnostics(), captureStill() -> {base64, bytes, width, height}
  * Events on DeviceEventEmitter / NativeEventEmitter, name "PhoneMediaEvent", body {type, ...}:
  *   state {state: connecting|connected|reconnecting|disconnected|error, reason}
  *   cameraMode {mode: dual|back-only-switching|back-only}
@@ -117,6 +117,11 @@ class PhoneMediaModule(private val context: ReactApplicationContext) : ReactCont
       unwatchActivity()
       promise.resolve(null)
     }
+  }
+
+  /** A check is open on screen: pause front-camera glances (kept across sessions, #13). */
+  @ReactMethod fun setChecking(checking: Boolean) {
+    main.post { engine().setChecking(checking) }
   }
 
   @ReactMethod fun refreshToken(token: String) {
