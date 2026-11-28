@@ -77,10 +77,12 @@ test('one long dialog uses the budget past its allowance, and the rest of the bu
   assert.deepEqual(t.left.map(x => x[0]), ['blur'], 'the budget ends it before the 15 s grace');
 });
 
-test('a dialog answered within its allowance never counts, however often', () => {
+test('a dialog answered within its allowance does not count, but not over and over (#16)', () => {
   const t = detector();
-  for (let i = 0; i < 30; i++) { t.openDialog(); t.d.focus(false); t.advance(4_900); t.d.focus(true); t.closeDialog(); t.advance(200); }
-  assert.deepEqual(t.left, []);
+  t.openDialog(); t.d.focus(false); t.advance(4_900); t.d.focus(true); t.closeDialog();
+  assert.equal(t.d._awayTotal(t.now()), 0);
+  for (let i = 0; i < 30 && !t.left.length; i++) { t.advance(200); t.openDialog(); t.d.focus(false); t.advance(4_900); t.d.focus(true); t.closeDialog(); }
+  assert.deepEqual(t.left.map(x => x[0]), ['blur'], 'past the free dialog budget, dialog time counts');
 });
 
 test('blinking back to the dialog does not renew its allowance; a new dialog does', () => {
