@@ -1,6 +1,6 @@
 import React from 'react';
 import {ScrollView, StyleSheet} from 'react-native';
-import {Archive, Armchair, BatteryCharging, CalendarClock, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
+import {Archive, Armchair, BatteryCharging, BellRing, CalendarClock, Camera, Ear, Eye, LogOut, MonitorSmartphone, RotateCcw, RotateCw, ScanLine, ShieldCheck, Smartphone, SquareDashed, UserRound, Video} from 'lucide-react-native';
 import {LargeTitle, Row, Section} from '../components/ui';
 import {spacing, useTheme} from '../theme';
 
@@ -11,7 +11,8 @@ import {spacing, useTheme} from '../theme';
 // is recorded is the room scan, desk check, ear check and placement, a short clip
 // that starts at a flag (never before it) and the frame that raised the flag;
 // retention one year for an exam with a flag that was not cleared, about 90 days
-// otherwise (defaults); leaving ends sharing.
+// otherwise (defaults); leaving ends sharing, as does the notification shade held
+// down for more than 15 seconds (LeaveDetector.BLUR_GRACE_MS, PairScreen LEAVING).
 export default function HelpScreen() {
   const t = useTheme();
   return <ScrollView contentContainerStyle={s.content}>
@@ -39,6 +40,7 @@ export default function HelpScreen() {
     </Section>
     <Section title="If you leave the app">
       <Row multiline icon={LogOut} iconColor={t.icon.red} title="Sharing ends" detail="Switching to another app, using split screen or a pop-up window, locking the phone or turning off the screen stops live video and snapshots straight away."/>
+      <Row multiline icon={BellRing} iconColor={t.icon.orange} title="Notifications and other windows" detail="Pulling down notifications for more than 15 seconds stops sharing, as does any other window or app kept in front of Phone Proctor for that long. A quick look at a notification is fine."/>
       <Row multiline icon={RotateCcw} iconColor={t.icon.orange} title="You will need a new code" detail="To share again, ask your invigilator for a new pairing code and pair from the Pair tab."/>
     </Section>
     <Section title="Pairing">

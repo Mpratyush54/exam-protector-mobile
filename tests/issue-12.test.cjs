@@ -252,7 +252,7 @@ test('focus loss leaves after the grace period; focus back in time keeps sharing
   t.d.focus(false);
   await t.clock.advance(L.BLUR_GRACE_MS);
   same(t.left, ['blur']);
-  assert.ok(L.BLUR_GRACE_MS > 0 && L.BLUR_GRACE_MS <= 5000, 'a short grace period');
+  assert.ok(L.BLUR_GRACE_MS >= 10000 && L.BLUR_GRACE_MS <= 20000, 'about 15 s: a notification shade pull is not leaving (#13)');
 });
 
 test("the app's own dialogs and the permission flow are not leaving; a focus loss that outlasts them is", async () => {

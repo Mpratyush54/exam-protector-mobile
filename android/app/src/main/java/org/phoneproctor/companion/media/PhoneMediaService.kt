@@ -41,7 +41,8 @@ class PhoneMediaService : Service() {
     val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle("Live video is on")
-      .setContentText("Your exam can see this phone's camera. Leaving the app stops sharing.")
+      .setContentText(TEXT)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(TEXT))
       .setOngoing(true)
       .setSilent(true)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -62,6 +63,8 @@ class PhoneMediaService : Service() {
   companion object {
     private const val CHANNEL = "live_video"
     private const val NOTIFICATION_ID = 4107
+    /** Keep in step with the app's "leaving the app" text (PairScreen LEAVING, HelpScreen, LeaveDetector). */
+    const val TEXT = "Your exam can see this phone's camera. Leaving the app, or pulling down notifications for more than 15 seconds, stops sharing."
 
     fun start(context: Context) {
       try { ContextCompat.startForegroundService(context, Intent(context, PhoneMediaService::class.java)) }
