@@ -15,14 +15,20 @@
 // The app's own dialogs (confirmations) and the permission flow also take
 // focus; while one is open the caller marks focus loss as expected. Expected
 // focus loss is capped too (EXPECTED_FOCUS_CAP_MS): a dialog left open for
-// longer, or something on top of it, counts as leaving. It does not use the
-// rolling budget.
+// longer, or something on top of it, counts as leaving. Only the first
+// DIALOG_ALLOWANCE_MS (about 5 s) of each dialog is free (#15): past that, the
+// time away counts toward the rolling budget like any other, so reopening the
+// Stop sharing dialog over and over cannot keep another window in front. A
+// dialog starts when the caller says so (dialogOpened) or when focus loss
+// becomes expected, and ends when it no longer is (recheck).
 //
 // No React Native imports: timers and the clock are injected so it is unit-tested in Node.
 
 export const BLUR_GRACE_MS = 15000;
 /** A focus loss the app expects (its own dialog is open) counts as leaving after this long. */
 export const EXPECTED_FOCUS_CAP_MS = 30000;
+/** The free part of each app dialog (#15); expected focus loss beyond it uses the rolling budget. */
+export const DIALOG_ALLOWANCE_MS = 5000;
 /** This much unexpected time away within any AWAY_WINDOW_MS counts as leaving, however it is split up. */
 export const AWAY_BUDGET_MS = 30000;
 export const AWAY_WINDOW_MS = 120000;
@@ -39,16 +45,20 @@ export class LeaveDetector {
    */
   constructor({onLeave, active, expected = () => false, setTimeout: set = setTimeout, clearTimeout: clear = clearTimeout,
     now = () => Date.now(), graceMs = BLUR_GRACE_MS, expectedCapMs = EXPECTED_FOCUS_CAP_MS,
-    awayBudgetMs = AWAY_BUDGET_MS, awayWindowMs = AWAY_WINDOW_MS}) {
-    Object.assign(this, {onLeave, active, expected, set, clear, now, graceMs, expectedCapMs, awayBudgetMs, awayWindowMs});
+    awayBudgetMs = AWAY_BUDGET_MS, awayWindowMs = AWAY_WINDOW_MS, dialogAllowanceMs = DIALOG_ALLOWANCE_MS}) {
+    Object.assign(this, {onLeave, active, expected, set, clear, now, graceMs, expectedCapMs, awayBudgetMs, awayWindowMs, dialogAllowanceMs});
     this.timer = null;
     /** 'grace' (unexpected focus loss) or 'expected' (an app dialog has focus, capped). */
     this.kind = null;
     this.focused = true;
-    /** Start of the current unexpected focus loss, or null. */
+    /** Start of the current counted focus loss (unexpected, or a dialog past its allowance), or null. */
     this.awaySince = null;
-    /** Finished unexpected focus losses [start, end] that may still fall in the rolling window. */
+    /** True while awaySince is a dialog's time past its allowance (it ends when the dialog does). */
+    this.awayInDialog = false;
+    /** Finished counted focus losses [start, end] that may still fall in the rolling window. */
     this.away = [];
+    /** When the current app dialog opened (its allowance runs from here), or null. */
+    this.dialogSince = null;
   }
 
   _cancel() {
@@ -57,11 +67,18 @@ export class LeaveDetector {
     this.kind = null;
   }
 
-  /** The current unexpected focus loss ended (focus back, a dialog took over, stopped). */
+  /** The current counted focus loss ended (focus back, a dialog took over or closed, stopped). */
   _endAway() {
     if (this.awaySince === null) return;
     this.away.push([this.awaySince, this.now()]);
     this.awaySince = null;
+    this.awayInDialog = false;
+  }
+
+  /** Follow the caller's dialog state: a dialog that is no longer open ends its allowance. */
+  _trackDialog() {
+    if (!this.expected()) this.dialogSince = null;
+    else if (this.dialogSince === null) this.dialogSince = this.now();
   }
 
   /** Unexpected time away within the rolling window ending now, the current loss included. */
@@ -72,30 +89,51 @@ export class LeaveDetector {
     return spans.reduce((sum, [start, end]) => sum + Math.max(0, end - Math.max(start, from)), 0);
   }
 
-  _schedule(kind) {
+  _schedule(kind, capLeft = this.expectedCapMs) {
     this._cancel();
     this.kind = kind;
-    let delay = this.expectedCapMs;
+    const now = this.now();
+    let delay;
     let byBudget = false;
     if (kind === 'expected') {
-      this._endAway();
+      if (this.dialogSince === null) this.dialogSince = now;
+      // The cap counts down across the timers of one expected focus loss.
+      const cap = capLeft;
+      const allowance = this.dialogSince + this.dialogAllowanceMs - now;
+      if (allowance > 0) {
+        // The dialog's free seconds (#15): nothing counts; look again when they run out.
+        this._endAway();
+        delay = Math.min(allowance, cap);
+      } else {
+        // Past the allowance the dialog's time counts toward the rolling budget, still within the cap.
+        if (this.awaySince === null) { this.awaySince = now; this.awayInDialog = true; }
+        const budget = this.awayBudgetMs - this._awayTotal(now);
+        byBudget = budget < cap;
+        delay = Math.min(cap, budget);
+      }
     } else {
-      const now = this.now();
+      // A dialog's counted time ends with the dialog; this focus loss gets its own grace period.
+      if (this.awayInDialog) this._endAway();
       if (this.awaySince === null) this.awaySince = now;
       // The grace period of this focus loss, or the rest of the rolling budget, whichever ends first.
       const grace = this.graceMs - (now - this.awaySince);
       const budget = this.awayBudgetMs - this._awayTotal(now);
       byBudget = budget < grace;
-      delay = Math.max(0, Math.min(grace, budget));
+      delay = Math.min(grace, budget);
     }
+    delay = Math.max(0, delay);
     this.timer = this.set(() => {
       this.timer = null;
       this.kind = null;
       if (this.focused || !this.active()) return;
       // The grace period ran out while one of the app's dialogs opened: give the dialog its capped time.
-      if (kind === 'grace' && this.expected()) { this._schedule('expected'); return; }
+      if (kind === 'grace' && this.expected()) { this._trackDialog(); this._schedule('expected'); return; }
+      if (kind === 'expected' && !this.expected()) { this._trackDialog(); this._schedule('grace'); return; }
+      const underBudget = this._awayTotal(this.now()) < this.awayBudgetMs;
       // Old time away slid out of the window meanwhile: not leaving yet, look again when it could be.
-      if (byBudget && this._awayTotal(this.now()) < this.awayBudgetMs) { this._schedule('grace'); return; }
+      if (kind === 'grace' && byBudget && underBudget) { this._schedule('grace'); return; }
+      // A dialog's allowance ran out, or old time slid out of the window: carry on while the cap allows.
+      if (kind === 'expected' && capLeft - delay > 0 && underBudget) { this._schedule('expected', capLeft - delay); return; }
       this._endAway();
       this.onLeave(LEFT_FOCUS, 'blur');
     }, delay);
@@ -106,12 +144,19 @@ export class LeaveDetector {
     this.focused = !!focused;
     this._cancel();
     this._endAway();
+    this._trackDialog();
     if (this.focused || !this.active()) return;
     this._schedule(this.expected() ? 'expected' : 'grace');
   }
 
+  /** One of the app's dialogs opened (#15): its allowance starts now, even if a previous one just closed. */
+  dialogOpened() {
+    this.dialogSince = this.now();
+  }
+
   /** An app dialog or the permission flow ended: count a focus loss that is still going on. */
   recheck() {
+    this._trackDialog();
     if (this.focused || !this.active()) return;
     if (this.timer === null || (this.kind === 'expected' && !this.expected())) this._schedule(this.expected() ? 'expected' : 'grace');
   }
@@ -129,6 +174,8 @@ export class LeaveDetector {
     this._cancel();
     this.focused = true;
     this.awaySince = null;
+    this.awayInDialog = false;
     this.away = [];
+    this.dialogSince = null;
   }
 }

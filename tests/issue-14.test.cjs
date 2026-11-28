@@ -105,11 +105,11 @@ test('time away sliding out of the window while away is credited back', () => {
   assert.equal(t.leftAt[0] - start, 130000, 'the 15 s grace ends it');
 });
 
-test("the app's own dialogs (expected focus loss) do not use the budget", () => {
-  const t = detector({expected: true});
-  for (let i = 0; i < 10; i++) { t.d.focus(false); t.advance(20000); t.d.focus(true); t.advance(500); }
-  assert.deepEqual(t.left, [], '200 s of dialogs, each under the 30 s cap');
-  t.state.expected = false;
+test("the app's own dialogs (expected focus loss) use the budget only past their allowance (#15)", () => {
+  const t = detector();
+  // Ten dialogs, each answered within its 5 s allowance: none of it counts.
+  for (let i = 0; i < 10; i++) { t.state.expected = true; t.d.focus(false); t.advance(4900); t.d.focus(true); t.state.expected = false; t.d.recheck(); t.advance(500); }
+  assert.deepEqual(t.left, [], '49 s of dialogs, each inside its allowance');
   t.d.focus(false); t.advance(14000); t.d.focus(true); t.advance(200);
   t.d.focus(false); t.advance(14000);
   assert.deepEqual(t.left, [], 'only the 28 s outside dialogs count');
