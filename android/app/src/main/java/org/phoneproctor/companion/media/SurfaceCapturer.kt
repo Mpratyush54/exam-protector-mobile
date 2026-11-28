@@ -100,7 +100,10 @@ internal class SurfaceCapturer(val trackName: String) : VideoCapturer {
       textureSize = size
     }
     val target = surface ?: Surface(h.surfaceTexture).also { surface = it }
-    request.setTransformationInfoListener(executor) { info -> h.setFrameRotation(info.rotationDegrees) }
+    request.setTransformationInfoListener(executor) { info ->
+      android.util.Log.d("PhoneMedia", "$trackName frame rotation ${info.rotationDegrees}")
+      h.setFrameRotation(info.rotationDegrees)
+    }
     // The Surface outlives each binding and is released in dispose().
     request.provideSurface(target, executor) { }
   }

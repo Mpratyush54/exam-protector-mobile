@@ -116,6 +116,12 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   private var watchSince = 0L
   /** elapsedRealtime of the last camera state error (0: none since the last bind). */
   private var cameraErrorAt = 0L
+  /**
+   * The camera reported ERROR_CAMERA_DISABLED (camera privacy toggle, device policy) in
+   * this session. Such a camera reopens and keeps delivering frames, but they are blank,
+   * so it counts as stalled even while frames arrive, and a rebind does not recover it.
+   */
+  private var cameraDisabled = false
   private val observedStates = mutableListOf<Pair<LiveData<CameraState>, Observer<CameraState>>>()
 
   // Target rotation for the camera use cases: follows how the phone is held.
@@ -415,11 +421,13 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         val watched = if (concurrent) listOfNotNull(backCapturer, frontCapturer) else listOfNotNull(backCapturer)
         val now = SystemClock.elapsedRealtime()
         val limit = if (cameraErrorAt != 0L) CAMERA_ERROR_STALL_MS else STALL_MS
-        val late = watched.firstOrNull { now - maxOf(it.lastFrameAtMs, watchSince) > limit } ?: return@withLock null
+        val disabled = cameraDisabled && now - maxOf(cameraErrorAt, watchSince) > CAMERA_ERROR_STALL_MS
+        val late = watched.firstOrNull { now - maxOf(it.lastFrameAtMs, watchSince) > limit }
+          ?: (if (disabled) backCapturer else null) ?: return@withLock null
         val ageMs = now - maxOf(late.lastFrameAtMs, watchSince)
-        Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms; rebinding")
+        Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms${if (disabled) " (camera disabled)" else ""}; rebinding")
         emit("error", mapOf("code" to "CAMERA_STALLED", "message" to "The camera stopped sending video. Restarting it.", "fatal" to false,
-          "camera" to late.trackName, "ageMs" to ageMs))
+          "camera" to late.trackName, "ageMs" to ageMs, "disabled" to disabled))
         if (rebind(cfg, provider, owner)) {
           Log.i(TAG, "camera recovered after rebind")
           emit("cameraRecovered", mapOf("camera" to late.trackName))
@@ -451,6 +459,11 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
         backPreview = null
         backPreview = bindSingle(provider, owner, back, cfg.back, CameraSelector.DEFAULT_BACK_CAMERA)
         awaitFrames(back, REBIND_TIMEOUT_MS)
+      } && !cameraDisabled && run {
+        // Frames alone are not enough: a disabled camera sends blank frames. Let the
+        // camera state settle, then require that no disabled error arrived.
+        delay(REBIND_SETTLE_MS)
+        !cameraDisabled
       }
     } catch (e: MediaError) {
       Log.w(TAG, "rebind failed: ${e.message}")
@@ -465,7 +478,10 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     val live = info.cameraState
     if (observedStates.any { it.first === live }) return
     val observer = Observer<CameraState> { state ->
+      // Sticky for the session: with the privacy toggle on, the camera reopens without an
+      // error but delivers blank frames. The session restart (teardown) clears it.
       val error = state.error ?: return@Observer
+      if (error.code == CameraState.ERROR_CAMERA_DISABLED) cameraDisabled = true
       cameraErrorAt = SystemClock.elapsedRealtime()
       Log.w(TAG, "camera state ${state.type} error ${error.code} (${error.type}) on $trackName")
       emit("cameraState", mapOf("camera" to trackName, "state" to state.type.name, "error" to cameraErrorName(error.code),
@@ -539,6 +555,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   private fun applyRotation(rotation: Int) {
     if (rotation == targetRotation) return
     targetRotation = rotation
+    Log.i(TAG, "target rotation ${rotation * 90}")
     listOfNotNull(backPreview, frontPreview).forEach { it.targetRotation = rotation }
     emit("rotation", mapOf("rotation" to rotation * 90))
   }
@@ -596,6 +613,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     observedStates.forEach { (live, observer) -> live.removeObserver(observer) }
     observedStates.clear()
     cameraErrorAt = 0L
+    cameraDisabled = false
     activeTrack = null
     // Stop the cameras first so nothing renders into surfaces being released.
     try { if (concurrent) provider?.unbindAll() else listOfNotNull(backPreview, frontPreview).forEach { provider?.unbind(it) } } catch (e: Exception) { Log.w(TAG, "unbind: ${e.message}") }
@@ -681,6 +699,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     const val CAMERA_ERROR_STALL_MS = 1_000L
     const val WATCHDOG_TICK_MS = 500L
     const val REBIND_TIMEOUT_MS = 3_000L
+    const val REBIND_SETTLE_MS = 1_000L
     const val THERMAL_FPS = 10
     const val BACK_BITRATE = 1_200_000
     const val FRONT_BITRATE = 500_000
