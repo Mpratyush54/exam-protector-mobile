@@ -13,7 +13,7 @@
 // the next scripted verdict. Script via env VERDICTS, e.g.
 //   VERDICTS="room_scan=pass;desk_sweep=review;ear_check=review;placement=fail,pass"
 // (that is the default). Helpers: /mock/state?state=IN_EXAM, /mock/redo?step=desk_sweep,
-// /mock/checks (dump), /mock/rescan (in the exam: room_scan and placement back to
+// /mock/checks (dump), /mock/pass (every phone step passed), /mock/rescan (in the exam: room_scan and placement back to
 // pending, as the server does after a long laptop outage, #118; the phone may then
 // start and complete them in IN_EXAM until both pass). Placement stills are written to STILLS_DIR (default artifacts/mock-stills).
 // pair_phone: the app starts and completes it once live video is connected; it passes
@@ -78,6 +78,10 @@ createServer((req, res) => {
   if (path === '/mock/state') { state = new URL(req.url, 'http://x').searchParams.get('state') || state; return send(res, 200, {state}); }
   if (path === '/api/v1/consent/notices') return process.env.CONSENT === 'off' ? send(res, 404, {error: 'not found'}) : send(res, 200, {version: 'v1', default_locale: 'en', notices: NOTICES});
   if (path === '/mock/checks') return send(res, 200, {steps: Object.values(checks), ready: ready()});
+  if (path === '/mock/pass') {
+    for (const step of PHONE) Object.assign(checks[step], {state: 'passed', message: ''});
+    return send(res, 200, {steps: Object.values(checks)});
+  }
   if (path === '/mock/rescan') {
     rescan = true;
     for (const step of RESCAN_STEPS) Object.assign(checks[step], {state: 'pending', attempt: Math.min(3, checks[step].attempt + 1), message: 'Your laptop was offline for a while. Scan your room and place your phone again to continue.'});

@@ -214,7 +214,9 @@ test('native: camera disabled is remembered for the engine lifetime, blank frame
   // Failure count: reset only after a stable, stall-free connection.
   const supervise = engine.slice(engine.indexOf('private suspend fun supervise('), engine.indexOf('/** One connection:'));
   assert.doesNotMatch(supervise, /if \(connected\.isCompleted\) failures = 0/);
-  assert.match(supervise, /if \(healthyFor >= STABLE_MS\) failures = 0/);
+  assert.match(supervise, /if \(connected\.isCompleted && \(stable \|\| healthyFor >= STABLE_MS\)\) failures = 0/);
+  // A long healthy session that ends with one stall still resets the count.
+  assert.match(engine, /if \(healthySince != 0L && now - healthySince >= STABLE_MS\) stable = true\r?\n\s*healthySince = now/);
   assert.match(engine, /healthySince = now\r?\n/, 'every stall restarts the healthy period');
 });
 

@@ -136,6 +136,8 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
   private var blankJob: Job? = null
   /** elapsedRealtime since which the current session has been connected without a camera stall (0: not connected). */
   private var healthySince = 0L
+  /** The current session was once connected for STABLE_MS without a stall (a later stall does not undo that). */
+  private var stable = false
   /**
    * A check is open on screen (JS setChecking, #13): front-camera glances pause, and one
    * in progress ends early, so the check's video and its still are the back camera.
@@ -207,7 +209,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
       // toggle, blank video) must still reach MAX_RETRIES (#13).
       val healthyFor = if (connected.isCompleted && healthySince != 0L) SystemClock.elapsedRealtime() - healthySince else 0L
       teardown()
-      if (healthyFor >= STABLE_MS) failures = 0
+      if (connected.isCompleted && (stable || healthyFor >= STABLE_MS)) failures = 0
       val error = outcome as? MediaError ?: MediaError("CONNECT_FAILED", outcome?.message ?: "The connection ended.", true)
       failures++
       if (!error.retry || failures > MAX_RETRIES) {
@@ -234,6 +236,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
     }
     setState(if (retrying) "reconnecting" else "connecting")
     healthySince = 0L
+    stable = false
     val provider = awaitProvider().also { provider = it }
     val owner = SessionOwner().also { owner = it }
     val room = LiveKit.create(
@@ -475,6 +478,7 @@ internal class PhoneMediaEngine(private val context: Context, private val emit: 
           ?: (if (disabled) backCapturer else null) ?: blank ?: return@withLock null
         val ageMs = now - maxOf(late.lastFrameAtMs, watchSince)
         val isBlank = late === blank
+        if (healthySince != 0L && now - healthySince >= STABLE_MS) stable = true
         healthySince = now
         Log.w(TAG, "camera stalled: ${late.trackName} no frame for $ageMs ms${if (disabled) " (camera disabled)" else ""}${if (isBlank) " (blank frames)" else ""}; rebinding")
         emit("error", mapOf("code" to "CAMERA_STALLED", "message" to "The camera stopped sending video. Restarting it.", "fatal" to false,
