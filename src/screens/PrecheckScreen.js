@@ -87,7 +87,7 @@ function ProgressRing({progress, label, sublabel}) {
 }
 
 /** Where the candidate, keyboard and laptop screen should appear (landscape frame). */
-function PlacementOutline() {
+export function PlacementOutline() {
   // Each outline is drawn twice (dark, then white dashes) so it shows on light and dark scenes.
   const shapes = [
     ['circle', {cx: 50, cy: 34, r: 9}],
