@@ -20,8 +20,58 @@ export const PHONE_STEPS = Object.freeze(['room_scan', 'desk_sweep', 'ear_check'
 /** Steps whose completion carries a still image. */
 export const STILL_STEPS = Object.freeze(['placement']);
 export const STEP_TITLES = Object.freeze({
-  pair_phone: 'Phone paired', room_scan: 'Room scan', desk_sweep: 'Desk and lap', ear_check: 'Ear check', placement: 'Phone placement',
+  pair_phone: 'Phone paired', room_scan: 'Room scan', desk_sweep: 'Desk and floor', ear_check: 'Ear check', placement: 'Phone placement',
 });
+/**
+ * Steps whose evidence is the live video window itself: they can only start
+ * while live video is connected. Placement also has a still, so it can fall
+ * back to a snapshot photo.
+ */
+export const VIDEO_STEPS = Object.freeze(['room_scan', 'desk_sweep', 'ear_check']);
+
+/**
+ * The app's own guidance for each step. The server's `instructions` is the
+ * main instruction when it sends one; these lines only add how to do it and
+ * must never contradict the server text (Phone-Proctor server/src/prechecks.ts).
+ */
+export const STEP_GUIDANCE = Object.freeze({
+  room_scan: {
+    instruction: 'Turn slowly in a full circle with your phone so the camera sees the whole room.',
+    detail: 'Hold the phone upright with the back camera facing out. Take about 20 to 30 seconds.',
+  },
+  desk_sweep: {
+    instruction: 'Show your whole desk and the floor around it with your phone camera.',
+    detail: 'Move the phone slowly over the whole desk, then around the floor next to it. About 10 to 15 seconds.',
+  },
+  ear_check: {
+    instruction: 'Turn your head left, then right, so the phone camera sees both ears.',
+    detail: 'Hold the phone at your side with the back camera pointing at your face.',
+  },
+  placement: {
+    instruction: 'Place your phone so it sees you, your hands and your laptop screen.',
+    detail: 'Line them up with the outlines, then take the photo. Keep the laptop showing its screen code.',
+  },
+});
+
+/** {instruction, detail}: the server text is the main instruction; the app line only adds how. */
+export function checkGuidance(name, step) {
+  const own = STEP_GUIDANCE[name] || {instruction: '', detail: ''};
+  const server = typeof step?.instructions === 'string' ? step.instructions.trim() : '';
+  return {instruction: server || own.instruction, detail: own.detail};
+}
+
+/** Live video is up and the camera is delivering frames. */
+export function liveVideoReady(media) {
+  return media?.mode === 'live' && media.state === 'connected' && !media.stalled;
+}
+
+/** Why Start is unavailable for this step right now ('' when it may start). */
+export function startBlocker(name, media) {
+  if (!VIDEO_STEPS.includes(name) || liveVideoReady(media)) return '';
+  if (media?.mode === 'live' && media.stalled) return 'The camera stopped sending video. Waiting for it to recover…';
+  if (media?.mode === 'requesting' || media?.mode === 'live') return 'Starting live video… This check starts once live video is on.';
+  return 'This check needs live video, which is not connected. Retrying… If it does not connect, tell your invigilator.';
+}
 
 export const CHECKS_IDLE = Object.freeze({supported: null, steps: [], ready: false, error: '', notices: {}});
 
@@ -52,10 +102,14 @@ export function canStart(step) {
   return step.state === 'failed' && attemptsLeft(step) > 0;
 }
 
-/** Plain-language line under a step: the server message first, then what to do next. */
+/**
+ * Plain-language line under a step: a redo notice, then either the server's
+ * message or (when the server sent none) what to do next, never both.
+ */
 export function stepMessage(step, notice = '') {
   if (!step) return '';
   const server = String(step.message || '').trim();
+  if (server) return [notice, server].filter(Boolean).filter((v, i, all) => all.indexOf(v) === i).join(' ');
   let next = '';
   if (step.state === 'failed') {
     const left = attemptsLeft(step);
@@ -63,12 +117,24 @@ export function stepMessage(step, notice = '') {
   } else if (step.state === 'needs_review') next = 'Your invigilator will review this check.';
   else if (step.state === 'submitted') next = 'Checking…';
   else if (step.state === 'pending' && !notice && (Number(step.attempt) || 1) > 1) next = 'Your invigilator asked you to do this check again.';
-  return [notice, server, next].filter(Boolean).filter((v, i, all) => all.indexOf(v) === i).join(' ');
+  return [notice, next].filter(Boolean).filter((v, i, all) => all.indexOf(v) === i).join(' ');
 }
 
 function errorText(body, fallback) {
   const text = body && typeof body === 'object' ? body.message || body.error : '';
   return typeof text === 'string' && text.trim() && text.length < 300 ? text.trim() : fallback;
+}
+
+/**
+ * What the phone does for pair_phone now: 'start' (then complete), 'complete',
+ * or 'none' (absent, passed, waiting for a decision, or no attempts left).
+ */
+export function pairPhoneAction(step) {
+  if (!step || step.step !== 'pair_phone') return 'none';
+  if (step.state === 'pending') return 'start';
+  if (step.state === 'in_progress') return 'complete';
+  if (step.state === 'failed' && attemptsLeft(step) > 0) return 'start';
+  return 'none';
 }
 
 export class PrecheckSession {
@@ -202,6 +268,29 @@ export class PrecheckSession {
     delete notices[name];
     this._set({notices});
     return this._action(name, 'start');
+  }
+
+  /**
+   * pair_phone, once live video is connected: start (if needed) and complete.
+   * Idempotent: one run at a time, nothing to do once passed, and a 409 (for
+   * example the server already passed it when the camera track went live) is
+   * treated as done. Resolves {ok, action, state?, conflict?}.
+   */
+  pairPhone() {
+    if (this.pairing) return this.pairing;
+    const run = async () => {
+      const action = pairPhoneAction(this.step('pair_phone'));
+      if (action === 'none') return {ok: true, action};
+      if (action === 'start') {
+        const started = await this._action('pair_phone', 'start');
+        if (!started.ok) return started.conflict ? {ok: true, action, conflict: true} : {...started, action};
+      }
+      const done = await this._action('pair_phone', 'complete', {ended_at: this.now()});
+      if (!done.ok) return done.conflict ? {ok: true, action, conflict: true} : {...done, action};
+      return {ok: true, action, state: done.state};
+    };
+    this.pairing = run().finally(() => { this.pairing = null; });
+    return this.pairing;
   }
 
   /** Finish this step; placement carries a JPEG still (base64, at most 300 KB). */

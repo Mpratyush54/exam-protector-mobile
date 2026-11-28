@@ -6,35 +6,23 @@ import RNFS from 'react-native-fs';
 import LivePreview from '../components/LivePreview';
 import CameraStream from '../components/CameraView';
 import {Button, Chip, Notice, Row} from '../components/ui';
-import {STEP_TITLES, attemptsLeft, canStart, stepChip, stepMessage} from '../services/PrecheckSession';
+import {STEP_TITLES, VIDEO_STEPS, attemptsLeft, canStart, checkGuidance, liveVideoReady, startBlocker, stepChip, stepMessage} from '../services/PrecheckSession';
 import {radii, spacing, touch, type, useTheme} from '../theme';
 
 // One full-screen guided pre-exam check. The server owns the state and the
 // verdict; this screen tells the server when the student starts and finishes,
 // shows what the camera sees, and (placement) sends one still. The turn
 // estimate on the room scan is on-device guidance only, never evidence.
+// The instruction text is the server's (checkGuidance); GUIDES only sets timing.
 
 export const GUIDES = {
-  room_scan: {
-    instruction: 'Slowly turn the phone all the way around the room, including under the desk.',
-    detail: 'Hold the phone upright with the back camera facing out. Take about 20 to 30 seconds.',
-    minSeconds: 20, targetSeconds: 25, ring: true,
-  },
-  desk_sweep: {
-    instruction: 'Show your desk surface and your lap.',
-    detail: 'Move the phone slowly over the whole desk, then down to your lap. About 10 to 15 seconds.',
-    minSeconds: 10, targetSeconds: 15, ring: true,
-  },
+  room_scan: {minSeconds: 20, targetSeconds: 25, ring: true},
+  desk_sweep: {minSeconds: 10, targetSeconds: 15, ring: true},
   ear_check: {
-    instruction: 'Hold the phone at your side. Turn your head left, then right.',
-    detail: 'Point the back camera at your face from the side so both ears can be seen.',
     prompts: ['Turn your head to the left and hold.', 'Now turn your head to the right and hold.'],
     promptSeconds: 4,
   },
-  placement: {
-    instruction: 'Place the phone so it sees you, your keyboard and your laptop screen.',
-    detail: 'Line them up with the outlines, then take the photo. Keep the laptop showing its screen code.',
-  },
+  placement: {},
 };
 
 const PLACEMENT_TIPS = [
@@ -115,6 +103,7 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   const {width, height} = useWindowDimensions();
   const landscape = width > height;
   const guide = GUIDES[stepName] || GUIDES.room_scan;
+  const text = checkGuidance(stepName, step);
   const [phase, setPhase] = useState('idle'); // idle | starting | running | sending
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
@@ -125,11 +114,14 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   useEffect(() => () => { mounted.current = false; }, []);
 
   const live = media?.mode === 'live';
-  const liveConnected = live && media.state === 'connected';
+  const liveConnected = liveVideoReady(media);
   const mediaStarting = media?.mode === 'requesting' || (live && media.state !== 'connected');
-  // Live video normally starts within a few seconds; never block a check on it.
+  // The video checks need live video (their evidence is the video window);
+  // placement may fall back to a snapshot photo after a short wait.
   useEffect(() => { const id = setTimeout(() => setWaitedForVideo(true), 10000); return () => clearTimeout(id); }, []);
   const videoSettled = !mediaStarting || waitedForVideo;
+  const blocker = startBlocker(stepName, media);
+  const videoStep = VIDEO_STEPS.includes(stepName);
 
   // Android back: leave the check (it stays in progress on the server and can be restarted).
   useEffect(() => {
@@ -187,13 +179,16 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   const prompts = guide.prompts;
   const promptIndex = prompts ? Math.min(prompts.length - 1, Math.floor(elapsed / guide.promptSeconds)) : 0;
   const minSeconds = prompts ? prompts.length * guide.promptSeconds : guide.minSeconds || 0;
-  const canFinish = phase === 'running' && (elapsed >= minSeconds || (coverage !== null && coverage >= 340));
+  // Live video lost during a video check: its window would hold no video, so it cannot be finished.
+  const videoLost = videoStep && phase === 'running' && !liveConnected;
+  const canFinish = phase === 'running' && !videoLost && (elapsed >= minSeconds || (coverage !== null && coverage >= 340));
   const remaining = Math.max(0, minSeconds - elapsed);
   const sensorProgress = coverage !== null && coverage > 0;
   const ringProgress = sensorProgress ? coverage / 360 : elapsed / (guide.targetSeconds || 20);
   const ringLabel = sensorProgress ? `${Math.round(coverage)}°` : `${elapsed} s`;
 
-  const videoLine = liveConnected ? ['ok', 'Live video on'] : mediaStarting && !waitedForVideo ? ['info', 'Starting live video…'] : ['warn', stepName === 'placement' ? 'Live video unavailable: photo only' : 'Live video unavailable'];
+  const videoLine = liveConnected ? ['ok', 'Live video on'] : live && media.stalled ? ['warn', 'Camera stopped: restarting…']
+    : mediaStarting && (videoStep || !waitedForVideo) ? ['info', 'Starting live video…'] : ['warn', stepName === 'placement' ? 'Live video unavailable: photo only' : 'Live video unavailable'];
   const chip = phase === 'running' || phase === 'sending' ? ['info', phase === 'sending' ? 'Sending…' : 'In progress'] : stepChip(step);
   const message = stepMessage(step, notice);
 
@@ -223,7 +218,7 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
       {state === 'submitted' && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>You can go back; the result also appears in the list.</Text>}
     </>;
   } else if (phase === 'running' || phase === 'sending') {
-    const label = stepName === 'placement' ? 'Take photo' : canFinish ? 'Done' : `Keep going (${remaining} s)`;
+    const label = stepName === 'placement' ? 'Take photo' : canFinish ? 'Done' : videoLost ? 'Waiting for live video' : `Keep going (${remaining} s)`;
     action = <>
       <Button style={s.primary} label={label} disabled={stepName !== 'placement' && !canFinish} loading={phase === 'sending'} onPress={finish}
         accessibilityHint={stepName === 'placement' ? 'Takes a photo silently and sends it for checking' : 'Finishes this check and sends it for checking'}/>
@@ -231,16 +226,18 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
     </>;
   } else {
     action = <>
-      <Button style={s.primary} label={state === 'in_progress' ? 'Start again' : 'Start'} disabled={!startable || !videoSettled} loading={phase === 'starting'} onPress={begin}
+      <Button style={s.primary} label={state === 'in_progress' ? 'Start again' : 'Start'} disabled={!startable || !!blocker || !videoSettled} loading={phase === 'starting'} onPress={begin}
         accessibilityHint="Tells the exam server this check is starting"/>
       {!startable && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>This check cannot be started from the phone right now.</Text>}
+      {startable && !!blocker && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>{blocker}</Text>}
     </>;
   }
 
   // Instructions scroll (large fonts, landscape); the actions stay pinned and reachable.
   const panel = <View style={landscape ? s.panelLandscape : s.panel}><ScrollView style={s.scroll} contentContainerStyle={s.panelContent}>
-    <Text accessibilityLiveRegion="polite" style={[type.title, {color: t.text}]}>{guide.instruction}</Text>
-    <Text style={[type.callout, {color: t.muted, marginTop: spacing.sm}]}>{step?.instructions || guide.detail}</Text>
+    <Text accessibilityLiveRegion="polite" style={[type.title, {color: t.text}]}>{text.instruction}</Text>
+    {!!text.detail && <Text style={[type.callout, {color: t.muted, marginTop: spacing.sm}]}>{text.detail}</Text>}
+    {videoLost && <Notice tone="warn" role="alert">Live video stopped, so this check cannot be finished yet. Keep the app open; it reconnects automatically. You can cancel and start again.</Notice>}
     {!!notice && !showResult && <Notice tone="warn" role="alert">{message}</Notice>}
     {stepName === 'placement' && phase === 'idle' && !showResult && <View style={{marginTop: spacing.sm}}>
       {PLACEMENT_TIPS.map(tip => <Row key={tip.title} icon={tip.icon} iconColor={t.icon.blue} title={tip.title}/>)}
