@@ -3,7 +3,7 @@ import {ScrollView, StyleSheet, Text, View} from 'react-native';
 import {Armchair, Camera, CameraOff, Clock, CloudCheck, Ear, GraduationCap, Link2, RotateCw, Server, SquareDashed, Video} from 'lucide-react-native';
 import NetworkStatus from '../components/NetworkStatus';
 import {Button, Chip, LargeTitle, Notice, Row, Section} from '../components/ui';
-import {STEP_TITLES, canStart, stepChip, stepMessage} from '../services/PrecheckSession';
+import {RESCAN_PROMPT, RESCAN_TITLE, STEP_TITLES, canStart, stepChip, stepMessage} from '../services/PrecheckSession';
 import {radii, spacing, type, useTheme} from '../theme';
 
 export const CAMERA_CHIPS = {
@@ -57,10 +57,34 @@ export function ChecksSection({checks, onOpenCheck}) {
   </Section>;
 }
 
-function headline({paired, exam, snapshot, connection, live, checksPending}) {
+/**
+ * In the exam, after a long laptop outage (#13): the room scan and placement are
+ * required again and the paper stays locked until they pass. Live video is
+ * already on, so each check opens straight away.
+ */
+export function RescanSection({steps, onOpenCheck}) {
+  const t = useTheme();
+  if (!steps?.length) return null;
+  return <Section title={RESCAN_TITLE} collapsible={false} footer="Live video stays on while you do them. Your invigilator sees the results.">
+    <Notice tone="warn" role="alert">{RESCAN_PROMPT}</Notice>
+    {steps.map(step => {
+      const [tone, label] = stepChip(step);
+      const title = STEP_TITLES[step.step] || step.step;
+      // The server's message explains why (laptop offline); no "your invigilator asked" notice here.
+      const detail = stepMessage(step) || (canStart(step) ? 'Tap to start' : '');
+      return <Row key={step.step} multiline={!!detail} icon={CHECK_ICONS[step.step] || SquareDashed} iconColor={t.icon[CHECK_COLORS[step.step] || 'grey']}
+        title={title} detail={detail} accessory={<Chip tone={tone} label={label}/>} chevron={!!onOpenCheck}
+        onPress={onOpenCheck ? () => onOpenCheck(step.step) : undefined}
+        accessibilityLabel={`${title}, ${label}${detail ? `. ${detail}` : ''}`} accessibilityHint={onOpenCheck ? 'Opens the guided check' : undefined}/>;
+    })}
+  </Section>;
+}
+
+function headline({paired, exam, snapshot, connection, live, checksPending, rescanPending}) {
   if (!paired) return exam === 'ended' ? ['Exam ended', 'Sharing has stopped. You can close the app.'] : ['Not paired', 'Pair this phone from the Pair tab to start sharing.'];
   if (connection === 'error' || snapshot.state === 'error') return ['Needs attention', 'Sharing is having trouble. It keeps retrying; if this continues, tell your invigilator.'];
   if (connection === 'reconnecting' || snapshot.state === 'reconnecting') return ['Reconnecting', 'The exam server cannot be reached right now. Keep this app open; sharing retries automatically.'];
+  if (exam === 'in_progress' && rescanPending) return [RESCAN_TITLE, 'Your laptop was offline for a while. Do the checks below to continue your exam.'];
   if (exam === 'paused') return ['Exam paused', 'Camera sharing is off until your invigilator resumes the exam.'];
   if (exam === 'in_progress' && live) return ['Sharing live video', 'Invigilators can see this phone’s camera live. Keep this app open with the screen on; leaving the app or turning off the screen ends sharing.'];
   if (exam === 'waiting' && checksPending) return ['Before your exam', 'Do the checks below. Keep this app open with the screen on.'];
@@ -71,10 +95,10 @@ function headline({paired, exam, snapshot, connection, live, checksPending}) {
 export default function StatusScreen(props) {
   const t = useTheme();
   const {paired, snapshot, connection, exam, lastStoredAt, error, preview, cameraType, onStop,
-    address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice} = props;
+    address, devPreview, onGoToPair, media, checks, onOpenCheck, permissionNotice, rescan} = props;
   const live = paired && media?.mode === 'live';
   const showChecks = paired && exam === 'waiting' && checks?.supported === true && checks.steps.length > 0;
-  const [title, subtitle] = headline({paired, exam, snapshot, connection, live, checksPending: showChecks && !checks.ready});
+  const [title, subtitle] = headline({paired, exam, snapshot, connection, live, checksPending: showChecks && !checks.ready, rescanPending: paired && exam === 'in_progress' && rescan?.length > 0});
   const cameraChip = !paired ? ['neutral', 'Off'] : live ? liveChip(media) : !snapshot.captureAllowed && snapshot.state === 'waiting' ? CAMERA_CHIPS.waiting : CAMERA_CHIPS[snapshot.state] || CAMERA_CHIPS.starting;
   const receipt = !paired ? ['neutral', 'None'] : snapshot.state === 'stored' ? ['ok', 'Received'] : snapshot.state === 'unavailable' ? ['warn', 'Not confirmed'] : lastStoredAt ? ['ok', 'Received'] : ['neutral', 'None yet'];
   return <ScrollView contentContainerStyle={s.content}>
@@ -84,6 +108,7 @@ export default function StatusScreen(props) {
     {paired && !!permissionNotice && <Notice tone="info">{permissionNotice}</Notice>}
     {!paired && exam !== 'ended' && <Button style={{marginTop: spacing.lg}} variant="secondary" label="Go to Pair" onPress={onGoToPair}/>}
     {showChecks && <ChecksSection checks={checks} onOpenCheck={onOpenCheck}/>}
+    {paired && exam === 'in_progress' && <RescanSection steps={rescan} onOpenCheck={onOpenCheck}/>}
 
     <Section title="Sharing">
       {chipRow(t, {icon: Camera, color: t.icon.blue, title: 'Camera', chip: cameraChip})}

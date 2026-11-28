@@ -11,7 +11,7 @@ import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-contex
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
 import {CHECK_RETRY_MS, MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
-import {CHECKS_IDLE, PrecheckSession, liveVideoReady, pairPhoneAction} from './src/services/PrecheckSession';
+import {CHECKS_IDLE, IN_EXAM_POLL_MS, POLL_MS, PrecheckSession, liveVideoReady, pairPhoneAction, rescanDue} from './src/services/PrecheckSession';
 import {LEFT_SPLIT_SCREEN, LeaveDetector} from './src/services/LeaveDetector';
 import {recordConsent} from './src/services/Consent';
 import PrecheckScreen from './src/screens/PrecheckScreen';
@@ -169,11 +169,27 @@ function PhoneProctor() {
     return ()=>PhoneSession.stop();
   }, [active]);
 
-  // Pre-exam checks: polled while paired and the exam has not started.
+  // Checks: polled while paired, before the exam and during it (#13): after a
+  // long laptop outage the server requires the room scan and placement again
+  // in the exam (a re-scan) and keeps the paper locked until they pass.
+  const rescan = active && exam === 'in_progress' ? rescanDue(checks) : [];
+  const rescanNeeded = rescan.length > 0;
+  const pollMs = exam === 'waiting' || rescanNeeded || openCheck ? POLL_MS : IN_EXAM_POLL_MS;
   useEffect(() => {
-    if (active && exam === 'waiting' && credentialRef.current) precheckRef.current.watch({apiBase: apiBaseRef.current, credential: credentialRef.current});
+    if (active && exam !== 'ended' && credentialRef.current) precheckRef.current.watch({apiBase: apiBaseRef.current, credential: credentialRef.current, pollMs});
     else { precheckRef.current.stop(); setOpenCheck(null); }
-  }, [active, exam]);
+  }, [active, exam, pollMs]);
+  // The exam started while a pre-exam check was on screen: close it (every check has passed).
+  const examBefore = useRef(exam);
+  useEffect(() => {
+    if (examBefore.current === 'waiting' && exam === 'in_progress') { checkOpenRef.current = false; setOpenCheck(null); }
+    examBefore.current = exam;
+  }, [exam]);
+  // A re-scan became due: show it (Status tab) wherever the student is.
+  useEffect(() => { if (rescanNeeded) { setScanning(false); setTab('status'); } }, [rescanNeeded]);
+  // Front-camera glances pause while any check is open (#13): the check's video
+  // and the placement still are the back camera throughout.
+  useEffect(() => { mediaRef.current.setChecking(!!openCheck && active); }, [openCheck, active]);
 
   // Opening a check starts live video (the server issues media tokens in READY);
   // closing it stops live video again until the exam starts.
@@ -318,7 +334,8 @@ function PhoneProctor() {
   } : {
     paired: active, snapshot, connection, exam, lastStoredAt, error, address, media, permissionNotice,
     // Exactly one owner of the camera: the live stream (native) or the snapshot view.
-    preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed ? <CameraStream ref={cameraRef} isActive cameraType={SNAPSHOT_CAMERA} onError={onCameraError}/> : null,
+    // An open check (an in-exam re-scan without live video) has its own camera view.
+    preview: !active ? null : liveVideo ? <LivePreview/> : snapshot.captureAllowed && !openCheck ? <CameraStream ref={cameraRef} isActive cameraType={SNAPSHOT_CAMERA} onError={onCameraError}/> : null,
     onStop: confirmStop,
   };
   const needsAttention = active && (connection !== 'connected' || ['error','unavailable','reconnecting'].includes(snapshot.state) || (liveVideo && media.state === 'reconnecting'));
@@ -343,7 +360,7 @@ function PhoneProctor() {
     <View style={{height: insets.top}}/>
     <View style={[s.body, {marginLeft: insets.left, marginRight: insets.right}]}>
       <View style={s.fill} {...(shown('status') ? {} : hidden)}>
-        <StatusScreen {...statusProps} cameraType={SNAPSHOT_CAMERA} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} onOpenCheck={openPrecheck}/>
+        <StatusScreen {...statusProps} cameraType={SNAPSHOT_CAMERA} devPreview={devToggle} onGoToPair={() => setTab('pair')} checks={devPreview ? null : checks} rescan={devPreview ? [] : rescan} onOpenCheck={openPrecheck}/>
       </View>
       <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}, tab !== 'pair' && s.gone]} {...(shown('pair') ? {} : hidden)}>
         <PairScreen onConnect={connect} state={state} error={active ? '' : error} onCancel={()=>stop('idle')} onScan={openScanner} prefill={prefill} manualRequest={manualRequest} active={active} onShowStatus={() => setTab('status')}/>
@@ -354,7 +371,7 @@ function PhoneProctor() {
     </View>
     {!scanning && !openCheck && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
     {openCheck && active && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}]}>
-      <PrecheckScreen stepName={openCheck} step={checks.steps.find(x => x.step === openCheck) || null} notice={checks.notices?.[openCheck] || ''}
+      <PrecheckScreen stepName={openCheck} step={checks.steps.find(x => x.step === openCheck) || null} notice={exam === 'in_progress' ? '' : checks.notices?.[openCheck] || ''}
         media={media} precheck={precheckRef.current} onClose={closePrecheck} insets={insets}/>
     </View>}
     {__DEV__ && selfTest && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background, paddingTop: insets.top}]}><MediaSelfTest key={selfTest.key} initialUrl={selfTest.url} initialToken={selfTest.token} onClose={() => setSelfTest(null)}/></View>}

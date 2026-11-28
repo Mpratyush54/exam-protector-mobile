@@ -13,7 +13,9 @@
 // the next scripted verdict. Script via env VERDICTS, e.g.
 //   VERDICTS="room_scan=pass;desk_sweep=review;ear_check=review;placement=fail,pass"
 // (that is the default). Helpers: /mock/state?state=IN_EXAM, /mock/redo?step=desk_sweep,
-// /mock/checks (dump). Placement stills are written to STILLS_DIR (default artifacts/mock-stills).
+// /mock/checks (dump), /mock/rescan (in the exam: room_scan and placement back to
+// pending, as the server does after a long laptop outage, #118; the phone may then
+// start and complete them in IN_EXAM until both pass). Placement stills are written to STILLS_DIR (default artifacts/mock-stills).
 // pair_phone: the app starts and completes it once live video is connected; it passes
 // when a media token was issued (the real server checks the phone camera track is live).
 // PAIR_AUTO=1 instead passes it when the token is issued (the server-side auto-pass).
@@ -30,6 +32,8 @@ const device = randomUUID();
 const secret = randomBytes(16).toString('hex');
 let state = process.env.STATE || 'READY';
 let mediaIssued = false;
+let rescan = false;
+const RESCAN_STEPS = ['room_scan', 'placement'];
 const verdictDelay = Number(process.env.VERDICT_DELAY_MS || 2500);
 const stillsDir = process.env.STILLS_DIR || 'artifacts/mock-stills';
 const script = {};
@@ -50,6 +54,7 @@ const ready = () => Object.values(checks).every(c => !c.required || c.state === 
 const readBody = req => new Promise(resolve => { let data = ''; req.on('data', c => { data += c; }); req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (_) { resolve(null); } }); });
 function verdict(step) {
   const c = checks[step];
+  if (rescan && RESCAN_STEPS.every(s => s === step || checks[s].state === 'passed')) setTimeout(() => { if (RESCAN_STEPS.every(s => checks[s].state === 'passed')) { rescan = false; console.log(new Date().toISOString(), 'rescan cleared'); } }, 0);
   const list = script[step] || ['pass'];
   const v = list[Math.min(c.attempt - 1, list.length - 1)];
   c.state = v === 'pass' ? 'passed' : v === 'fail' ? 'failed' : 'needs_review';
@@ -73,6 +78,12 @@ createServer((req, res) => {
   if (path === '/mock/state') { state = new URL(req.url, 'http://x').searchParams.get('state') || state; return send(res, 200, {state}); }
   if (path === '/api/v1/consent/notices') return process.env.CONSENT === 'off' ? send(res, 404, {error: 'not found'}) : send(res, 200, {version: 'v1', default_locale: 'en', notices: NOTICES});
   if (path === '/mock/checks') return send(res, 200, {steps: Object.values(checks), ready: ready()});
+  if (path === '/mock/rescan') {
+    rescan = true;
+    for (const step of RESCAN_STEPS) Object.assign(checks[step], {state: 'pending', attempt: Math.min(3, checks[step].attempt + 1), message: 'Your laptop was offline for a while. Scan your room and place your phone again to continue.'});
+    console.log(new Date().toISOString(), 'rescan required');
+    return send(res, 200, {steps: RESCAN_STEPS.map(step => checks[step])});
+  }
   if (path === '/mock/redo') {
     const step = new URL(req.url, 'http://x').searchParams.get('step');
     if (!checks[step]) return send(res, 404, {error: 'unknown step'});
@@ -95,7 +106,8 @@ createServer((req, res) => {
     const c = checks[step];
     if (!c) return send(res, 404, {error: 'unknown step'});
     if (c.performed_on !== 'phone') return send(res, 403, {error: 'This step is not performed on the phone.'});
-    if (state !== 'READY') return send(res, 409, {error: 'Checks can only run before the exam starts.'});
+    const recheck = state === 'IN_EXAM' && rescan && RESCAN_STEPS.includes(step);
+    if (state !== 'READY' && !recheck) return send(res, 409, {error: 'The exam has already started.'});
     if (action === 'start') {
       if (c.state === 'passed') return send(res, 409, {code: 'CONFLICT', error: 'This step has already passed.'});
       if (c.state === 'failed' && c.attempt < 3) { c.attempt++; c.state = 'pending'; }

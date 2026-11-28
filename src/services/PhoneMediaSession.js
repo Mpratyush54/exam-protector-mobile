@@ -68,6 +68,23 @@ export class PhoneMediaSession {
     this.status = MEDIA_OFF;
     this.retryAt = 0;
     this.onChange = null;
+    this.checking = false;
+  }
+
+  /**
+   * A check is open (#13): the native engine pauses front-camera glances so the
+   * check's video (and the placement still) is the back camera throughout. Sent
+   * now and again each time live video starts, so it also holds for a session
+   * that starts after the check opened.
+   */
+  setChecking(checking) {
+    this.checking = !!checking;
+    this._sendChecking();
+  }
+
+  _sendChecking() {
+    if (!this.native?.setChecking) return;
+    Promise.resolve().then(() => this.native.setChecking(this.checking)).catch(() => {});
   }
 
   get supported() { return !!(this.native?.start && this.native?.stop && this.fetch); }
@@ -140,6 +157,7 @@ export class PhoneMediaSession {
     // Give the snapshot camera view time to unmount and release the camera.
     this._timer(() => {
       if (generation !== this.generation) return;
+      this._sendChecking();
       Promise.resolve()
         .then(() => this.native.start({url: grant.url, token: grant.token, ...MEDIA_OPTIONS}))
         .catch(error => { if (generation === this.generation) this._fallback(error?.code || 'start_failed'); });

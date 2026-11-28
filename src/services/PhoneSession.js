@@ -196,9 +196,10 @@ export class PhoneSession {
             : status.laptop_ready === false ? 'Waiting for your laptop to reconnect and pass its camera checks.'
             : 'Waiting for your invigilator to start the exam. Camera sharing is off.';
           captureAllowed = false;
-          // A pre-exam check on screen keeps its live video (the server issues
-          // media tokens in READY); otherwise live video stops before the exam.
-          if (exam === 'waiting' && keepMedia?.()) report({state: 'waiting', message: 'Pre-exam check in progress. Live video is on while you do it.'});
+          // A check on screen keeps its live video (the server issues media
+          // tokens in READY and IN_EXAM): a pre-exam check, or the in-exam
+          // re-scan while the laptop is not ready (#13). Otherwise live video stops.
+          if (exam !== 'paused' && keepMedia?.()) report({state: 'waiting', message: exam === 'waiting' ? 'Pre-exam check in progress. Live video is on while you do it.' : 'Check in progress. Live video is on while you do it.'});
           else { media?.stop(exam === 'paused' ? 'paused' : 'not_capturing'); report({state: 'waiting', message}); }
           return;
         }
