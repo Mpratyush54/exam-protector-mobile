@@ -34,7 +34,7 @@ The debug keystore is the standard template development key and is ignored by Gi
 
 On Windows, if the Android SDK path contains a space (for example `C:\Users\First Last\...`), CMake calls `clang++` through its 8.3 short name and clang would link as C. `android/app/cmake/windows-clang-driver.cmake` handles that; nothing to do by hand.
 
-The app has one mode, secure exam pairing: enter the HTTPS server origin (`https://` is added if omitted; release builds reject `http://`), session ID and one-time pairing code from the console (or scan its QR code, or open a `phoneproctor://pair?...` link), then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. The credential stays in memory only. Leaving the app, turning off the screen, or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` (2 s cap; a 404 from an older server is ignored) and then discards the credential; the student needs a new code to pair again. The Android permission dialog does not count as leaving the app. No audio or movement data is collected, and the app requests no microphone permission. The former debug-only local mode (WebSocket frames, WebRTC audio, sensors) has been removed together with its native modules.
+The app has one mode, secure exam pairing: enter the HTTPS server origin (`https://` is added if omitted; release builds reject `http://`), session ID and one-time pairing code from the console (or scan its QR code, or open a `phoneproctor://pair?...` link), then explicitly consent to camera snapshots. A paired phone waits for the controller to start the exam. Camera-disabled policy, pause, end and credential revocation prevent further uploads. The credential stays in memory only. Leaving the app, turning off the screen, or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` (2 s cap; a 404 from an older server is ignored) and then discards the credential; the student needs a new code to pair again. The Android permission dialog does not count as leaving the app. No audio is collected, and the app requests no microphone permission. While the exam runs the phone sends sensor features (see Phone lockdown mode below); no location is ever collected. The former debug-only local mode (WebSocket frames, WebRTC audio, raw sensor streams) has been removed together with its native modules.
 
 The app draws edge to edge (required by targetSdk 36). Screens pad themselves with the real system bar and cutout insets from `react-native-safe-area-context`; the tab bar extends under the navigation bar.
 
@@ -43,6 +43,47 @@ The app draws edge to edge (required by targetSdk 36). Screens pad themselves wi
 Evidence snapshots are taken silently: `patches/react-native-camera-kit+18.0.1.patch` removes camera-kit's `MediaActionSound` shutter click, forces the `shutterPhotoSound` prop off, removes the viewfinder flash, and makes `capture()` reject instead of hanging when the camera is not bound. After any camera-kit upgrade, confirm `grep -r MediaActionSound node_modules/react-native-camera-kit/android` finds nothing. Snapshots are taken at uniformly random intervals of 3-7 s (plus processing time), well inside the server's 20 s stale threshold. Capture and image preparation each time out after 8 s and a 60 s watchdog restarts a stalled loop. The consent text tells students that the phone captures images silently at random times and that invigilators can see them.
 
 Some jurisdictions (for example Japan and South Korea) require camera phones to play an audible shutter sound when taking photos. Review that requirement before distributing the app in such a region; a build for that region may need the `MediaActionSound` hunk restored in the patch.
+
+### Phone lockdown mode (sensors)
+
+Restored on 2026-11-29 by the owner's decision (Phone-Proctor `docs/Software_Design_Document.md`
+§12.6); an earlier privacy pass had removed all sensors without approval. It is always on for
+exams that take phone evidence, and it is covered by its own consent notice, `phone.sensors.v1`
+(server notice file v4), which the app shows with the camera notices.
+
+- **When:** only while the server's `GET phone-status` says `sensors_enabled` (the candidate is
+  in the exam, the exam takes phone evidence, the laptop is online and the sensor notice was
+  agreed). `PhoneSession`'s status loop starts `PhoneSensorSession` then and stops it on pause,
+  end, revocation and any consent problem; leaving the app, Stop sharing and unpairing reset it.
+  Nothing is read before the exam starts.
+- **Sensors read (native `PhoneSensors`, `PhoneSensorsModule.kt`):** accelerometer, gyroscope,
+  proximity, ambient light and magnetometer, at 25 Hz (`SENSOR_OPTIONS`, never above 50 Hz, so
+  no `HIGH_SAMPLING_RATE_SENSORS` permission is needed). Android needs no runtime permission for
+  them; `BODY_SENSORS` (heart rate) and location are not used.
+- **What is sent:** the native module sums each second up; `PhoneSensorFeatures.js` turns each
+  second into a few numbers per second: `motion` (linear acceleration RMS, m/s²), `motion_var`, `rotation` (mean turn
+  rate, °/s), `tilt` (degrees between the phone's "down" now and its baseline), `proximity`
+  (`near`/`far`), `light` (bucket 0-4: under 5, 50, 200, 1000 lx, brighter) and `magnetic`
+  (change of the field's magnitude from the baseline, µT). The baseline is the mean of the first
+  3 seconds after the exam starts (the phone lies where the placement check accepted it) and is
+  kept for the pairing, also across a pause. A sensor the phone lacks sends `null`. Raw readings
+  are never sent or stored. No location is read or sent.
+- **How:** every 5 s, one batch per period with the next sequence number, to
+  `POST /api/v1/sessions/{id}/phone-sensors` with the phone credential (at most 12 batches per
+  request, 15 seconds per batch). While offline, at most 60 batches (5 minutes) wait in memory;
+  older ones are dropped and counted (`dropped`). 409 drops the batch, 401/403 stop sending, 404
+  (an older server) turns telemetry off for the pairing, 429/5xx/no network keep the batch.
+- **Who decides:** the server alone (`server/src/signals.ts`, `PHONE_SENSORS`): phone moved, held
+  to the ear, covered (only when its own AI worker also sees the phone camera dark), magnetic
+  anomaly, and missing telemetry. They are review signals for staff, never a fail.
+- **iOS gaps:** there is no iOS project in this repository. The JavaScript is platform-neutral; an
+  iOS build needs a `PhoneSensors` native module with the same `start({rateHz})`/`drain()`/`stop()`
+  API: CoreMotion (`CMMotionManager`: accelerometer, gyroscope, magnetometer, or device motion's
+  gravity and calibrated field) and `UIDevice.proximityMonitoringEnabled` for proximity, which
+  also turns the screen off while something is near. iOS has no public ambient light sensor API,
+  so `light` is always `null` there and the server judges "covered" on proximity alone (with the
+  camera dark). Without the module the app still reports, with every sensor `false`, and the
+  server shows "no sensors" to staff rather than silence.
 
 ### Live video (PhoneMedia)
 
@@ -177,7 +218,7 @@ $bt = "$env:ANDROID_HOME\build-tools\37.0.0"
 
 ## Verification
 
-`npm test` exercises the phone snapshot session (random cadence, capture timeouts and watchdog, unpair on stop, pairing error mapping, address and session ID normalization), pairing links, privacy cleanup races and theme contrast. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
+`npm test` exercises the phone snapshot session (random cadence, capture timeouts and watchdog, unpair on stop, pairing error mapping, address and session ID normalization), sensor telemetry (feature extraction, baseline, batching, the offline queue, server answers, and start/stop with the exam), pairing links, privacy cleanup races and theme contrast. `npm run bundle:android` compiles the complete release JavaScript graph. Gradle validates the actual native application separately. Dependency compatibility fixes are committed under `patches/` and automatically applied by `npm ci`.
 
 ## Release gates
 

@@ -12,6 +12,7 @@ import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-contex
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
 import {CHECK_RETRY_MS, MEDIA_OFF, PhoneMediaSession} from './src/services/PhoneMediaSession';
+import {PhoneSensorSession} from './src/services/PhoneSensorSession';
 import {CHECKS_IDLE, IN_EXAM_POLL_MS, POLL_MS, PrecheckSession, liveVideoReady, pairPhoneAction, rescanDue} from './src/services/PrecheckSession';
 import {LEFT_SPLIT_SCREEN, LeaveDetector} from './src/services/LeaveDetector';
 import {WITHDRAWN, submitConsent, withdrawConsent} from './src/services/Consent';
@@ -44,6 +45,13 @@ function createMediaSession() {
       return () => sub.remove();
     },
   });
+}
+
+// Phone lockdown mode: sensor telemetry through the native PhoneSensors module (Android).
+// Without it (iOS builds until a CoreMotion module exists) the session still reports, so the
+// server sees a phone without sensors rather than silence.
+function createSensorSession() {
+  return new PhoneSensorSession({native: NativeModules.PhoneSensors || null, fetch: (...args) => fetch(...args)});
 }
 
 // Development-only live video self-test (never in release: __DEV__ is folded to
@@ -98,6 +106,8 @@ function PhoneProctor() {
   const consentRef = useRef(null);
   const mediaRef = useRef(null);
   if (!mediaRef.current) mediaRef.current = createMediaSession();
+  const sensorsRef = useRef(null);
+  if (!sensorsRef.current) sensorsRef.current = createSensorSession();
   const precheckRef = useRef(null);
   if (!precheckRef.current) precheckRef.current = new PrecheckSession({fetch: (...args) => fetch(...args)});
   // True while a pre-exam check is on screen: its live video must keep running in READY.
@@ -139,6 +149,8 @@ function PhoneProctor() {
     checkOpenRef.current = false;
     consentRef.current = null;
     mediaRef.current.stop('stopped');
+    // The pairing is over: its telemetry queue, sequence and baseline go with it.
+    sensorsRef.current.reset();
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
     if (credential) unpairPhone(apiBaseRef.current, credential);
@@ -152,6 +164,7 @@ function PhoneProctor() {
     PhoneSession.stop();
     precheckRef.current.stop();
     mediaRef.current.stop('consent');
+    sensorsRef.current.stop('consent');
     leaveRef.current?.reset();
     checkOpenRef.current = false;
     if (!mounted.current) return;
@@ -244,7 +257,7 @@ function PhoneProctor() {
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
-    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,cameraFacing:SNAPSHOT_CAMERA,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current,onConsent:refusal=>onConsentRefusedRef.current?.(refusal)});
+    PhoneSession.start({apiBase:apiBaseRef.current,credential:credentialRef.current,media:mediaRef.current,sensors:sensorsRef.current,cameraFacing:SNAPSHOT_CAMERA,cameraRef:{get current(){return cameraRef.current?.getCameraRef()?.current;}},onStatus:status=>{if(mounted.current){setSnapshot(status);if(status.exam)setExam(status.exam);if(status.state==='stored')setLastStoredAt(new Date());}},onTerminal:reason=>stop('disconnected',reason),keepMedia:()=>checkOpenRef.current,onConsent:refusal=>onConsentRefusedRef.current?.(refusal)});
     return ()=>PhoneSession.stop();
   }, [active]);
 
