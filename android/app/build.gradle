@@ -103,6 +103,13 @@ gradle.taskGraph.whenReady { graph ->
 }
 
 /**
+ * Version (release CI): PHONE_PROCTOR_VERSION_NAME / PHONE_PROCTOR_VERSION_CODE from the
+ * environment or Gradle properties; without them the defaults below.
+ */
+def appVersionName = signingValue('PHONE_PROCTOR_VERSION_NAME') ?: "0.2.0"
+def appVersionCode = (signingValue('PHONE_PROCTOR_VERSION_CODE') ?: "2") as Integer
+
+/**
  * R8 code shrinking and resource shrinking for release (and preview, which is
  * built like release). Keep rules: proguard-rules.pro.
  */
@@ -133,8 +140,10 @@ android {
         applicationId "org.phoneproctor.companion"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "0.2.0"
+        // Release CI (.github/workflows/release.yml) passes the tag: versionName = the tag without
+        // "v", versionCode derived from it. Local builds keep these defaults.
+        versionCode appVersionCode
+        versionName appVersionName
         buildConfigField "boolean", "BUNDLED_PREVIEW", "false"
         buildConfigField "boolean", "REVIEW_SCREENSHOTS", "false"
         externalNativeBuild {

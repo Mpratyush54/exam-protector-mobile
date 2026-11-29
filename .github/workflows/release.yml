@@ -1,0 +1,208 @@
+# Release: build the Android companion (org.phoneproctor.companion) for a vX.Y.Z tag and attach
+# the AAB (Play upload) and APK (side-load / review) to a GitHub Release.
+#
+# Version: versionName = the tag without "v"; versionCode = MAJOR*1000000 + MINOR*10000 + PATCH*100
+# + (pre-release number, or 99 for a final release), so every later tag has a higher code and
+# 1.2.0 sorts after 1.2.0-rc.3. MINOR and PATCH must stay below 100.
+#
+# Signing: with the four upload-key secrets below the build is signed with the upload key
+# (PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true: a wrong or missing value fails the build). Without
+# them it is signed with a throwaway development key generated on the runner, the files and the
+# version are named -devsigned, the release is marked pre-release and carries a warning:
+# never distribute such a build or upload it to Play.
+#   ANDROID_UPLOAD_KEYSTORE_BASE64       base64 of the upload keystore (.jks / .p12)
+#   PHONE_PROCTOR_UPLOAD_STORE_PASSWORD  keystore password
+#   PHONE_PROCTOR_UPLOAD_KEY_ALIAS       key alias
+#   PHONE_PROCTOR_UPLOAD_KEY_PASSWORD    key password (same as the store password for PKCS12)
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build only, publish nothing (always on for a branch)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android AAB + APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.PHONE_PROCTOR_UPLOAD_STORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.PHONE_PROCTOR_UPLOAD_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.PHONE_PROCTOR_UPLOAD_KEY_PASSWORD }}
+      BUILD_TOOLS: "37.0.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version from the tag
+        id: v
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN_INPUT" == "true" ]]; then publish=false; else publish=true; fi
+          else
+            # A branch run is a dry run of the current version.
+            tag="v0.0.0-dryrun.$(git rev-list --count HEAD)"
+            publish=false
+          fi
+          [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?$ ]] || { echo "::error::Tag '$tag' is not vX.Y.Z or vX.Y.Z-pre"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} pre=${BASH_REMATCH[5]}
+          (( 10#$minor < 100 && 10#$patch < 100 )) || { echo "::error::MINOR and PATCH must be below 100 for the versionCode scheme"; exit 1; }
+          if [[ -n "$pre" ]]; then
+            n="$(grep -oE '[0-9]+' <<< "$pre" | tail -n1 || true)"; n=$(( 10#${n:-1} )); (( n >= 1 )) || n=1; (( n <= 98 )) || n=98
+            prerelease=true
+          else
+            n=99; prerelease=false
+          fi
+          code=$(( 10#$major * 1000000 + 10#$minor * 10000 + 10#$patch * 100 + n ))
+          (( code <= 2100000000 )) || { echo "::error::versionCode $code exceeds Play's limit"; exit 1; }
+          { echo "tag=$tag"; echo "name=${tag#v}"; echo "code=$code"; echo "prerelease=$prerelease"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          echo "versionName ${tag#v}, versionCode $code, publish $publish" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK packages
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platforms;android-37" "build-tools;$BUILD_TOOLS" "ndk;27.1.12297006" >/dev/null
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+      - name: Signing
+        id: sign
+        run: |
+          set -euo pipefail
+          if [[ -n "$KEYSTORE_B64" && -n "$STORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            file="$RUNNER_TEMP/upload-keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$file"
+            chmod 600 "$file"
+            {
+              echo "PHONE_PROCTOR_UPLOAD_STORE_FILE=$file"
+              echo "PHONE_PROCTOR_UPLOAD_STORE_PASSWORD=$STORE_PASSWORD"
+              echo "PHONE_PROCTOR_UPLOAD_KEY_ALIAS=$KEY_ALIAS"
+              echo "PHONE_PROCTOR_UPLOAD_KEY_PASSWORD=$KEY_PASSWORD"
+              echo "PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true"
+            } >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"; echo "suffix=" >> "$GITHUB_OUTPUT"
+            echo "Signing with the upload key." >> "$GITHUB_STEP_SUMMARY"
+          else
+            # build.gradle falls back to android/app/debug.keystore (git-ignored): generate a throwaway one.
+            keytool -genkeypair -keystore android/app/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            echo "signed=false" >> "$GITHUB_OUTPUT"; echo "suffix=-devsigned" >> "$GITHUB_OUTPUT"
+            msg="Upload-key secrets are not set (ANDROID_UPLOAD_KEYSTORE_BASE64, PHONE_PROCTOR_UPLOAD_STORE_PASSWORD, PHONE_PROCTOR_UPLOAD_KEY_ALIAS, PHONE_PROCTOR_UPLOAD_KEY_PASSWORD). This build is signed with a DEVELOPMENT key and named -devsigned: do not distribute it or upload it to Play."
+            echo "::warning title=Unsigned release (development key)::$msg"
+            echo "**Warning:** $msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build the release AAB and APK
+        working-directory: android
+        env:
+          PHONE_PROCTOR_VERSION_NAME: ${{ steps.v.outputs.name }}
+          PHONE_PROCTOR_VERSION_CODE: ${{ steps.v.outputs.code }}
+        run: ./gradlew --no-daemon --stacktrace bundleRelease assembleRelease
+
+      - name: Verify and collect
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+          CODE: ${{ steps.v.outputs.code }}
+          SUFFIX: ${{ steps.sign.outputs.suffix }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          aab=android/app/build/outputs/bundle/release/app-release.aab
+          badging="$("$bt/aapt2" dump badging "$apk" | head -n1)"
+          echo "$badging"
+          grep -q "name='org.phoneproctor.companion'" <<< "$badging" || { echo "::error::unexpected application id"; exit 1; }
+          grep -q "versionCode='$CODE'" <<< "$badging" || { echo "::error::versionCode is not $CODE"; exit 1; }
+          grep -q "versionName='$NAME$SUFFIX'" <<< "$badging" || { echo "::error::versionName is not $NAME$SUFFIX"; exit 1; }
+          certs="$("$bt/apksigner" verify --print-certs "$apk")"
+          echo "$certs"
+          if [[ "$SIGNED" == "true" ]] && grep -q "CN=Android Debug" <<< "$certs"; then
+            echo "::error::the APK is signed with a debug certificate although the upload key was configured"; exit 1
+          fi
+          jarsigner -verify "$aab" >/dev/null || { echo "::error::the AAB signature does not verify"; exit 1; }
+          mkdir -p dist
+          cp "$apk" "dist/phone-proctor-companion-$NAME$SUFFIX.apk"
+          cp "$aab" "dist/phone-proctor-companion-$NAME$SUFFIX.aab"
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          { echo '```'; echo "$badging"; grep -E 'Signer #1 certificate (DN|SHA-256)' <<< "$certs"; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ steps.v.outputs.name }}${{ steps.sign.outputs.suffix }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Release notes
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          CODE: ${{ steps.v.outputs.code }}
+        run: |
+          set -euo pipefail
+          ref=HEAD; git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && ref="$TAG"
+          prev="$(git tag --merged "$ref^" --sort=-v:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | grep -vE -- '-(test|dryrun)' | head -n1 || true)"
+          {
+            if [[ "$SIGNED" != "true" ]]; then
+              echo "> **Development-key build.** The upload-key secrets were not configured, so this APK/AAB is signed with a throwaway development key (\`-devsigned\`). Do not distribute it and do not upload it to Play."
+              echo
+            fi
+            echo "Application ID \`org.phoneproctor.companion\`, versionName \`${TAG#v}\`, versionCode \`$CODE\`. Verify downloads with \`sha256sum -c SHA256SUMS\`. Play upload is manual (the \`.aab\`)."
+            echo
+            echo "## Commits ${prev:+since $prev}"
+            echo
+            range="$ref"; [[ -z "$prev" ]] || range="$prev..$ref"
+            git log --first-parent --no-decorate --format='- %s (%h)' -n 200 "$range"
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the GitHub Release
+        if: steps.v.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease == 'true' || steps.sign.outputs.signed != 'true' }}
+        run: |
+          set -euo pipefail
+          flags=(--verify-tag --title "Phone-Proctor companion $TAG" --notes-file notes.md --generate-notes)
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); else flags+=(--latest); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" "${flags[@]}" dist/*
+          fi
+          echo "Release: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
