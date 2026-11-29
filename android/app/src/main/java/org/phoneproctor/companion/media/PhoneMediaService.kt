@@ -123,9 +123,15 @@ class PhoneMediaService : Service() {
       }
     }
 
+    // stopService runs under the lock (#18): checked and called outside one critical
+    // section, a start() in between could be stopped before its startForeground.
+    // stopService only asks the system to stop the service (onDestroy runs later on
+    // the main thread), so holding the lock across it cannot deadlock onStartCommand.
     fun stop(context: Context) {
-      val deferred = synchronized(lock) { if (pending > 0) { stopRequested = true; true } else false }
-      if (!deferred) context.stopService(Intent(context, PhoneMediaService::class.java))
+      synchronized(lock) {
+        if (pending > 0) stopRequested = true
+        else context.stopService(Intent(context, PhoneMediaService::class.java))
+      }
     }
   }
 }

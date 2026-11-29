@@ -172,24 +172,34 @@ test('the eager back-off caps at the 60 s live retry and resets once live video 
   assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), true, 'back to 5 s after a reset');
 });
 
-test('a native connect resets the back-off', async () => {
-  const t = session();
-  t.queue.push(reply(409, {}), reply(409, {}));
-  t.media.ensure({apiBase: API, credential, eager: true}); await flush();
-  await t.c.advance(5000);
-  t.media.ensure({apiBase: API, credential, eager: true}); await flush();
-  await t.c.advance(10000);
-  t.queue.push(granted('t1'));
-  t.media.ensure({apiBase: API, credential, eager: true}); await flush();
-  await t.c.advance(M.CAMERA_HANDOFF_MS);
-  t.emit({type: 'state', state: 'connected'});
-  t.emit({type: 'state', state: 'disconnected'});
-  assert.equal(t.media.status.mode, 'fallback');
-  assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), false);
-  await t.c.advance(M.CHECK_RETRY_MS);
-  t.queue.push(granted('t2'));
-  assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), true, 'first retry after 5 s again');
-});
+for (const healthy of [false, true]) {
+  test(`a native connect resets the back-off only once live video stayed connected (healthy=${healthy}, #18)`, async () => {
+    const t = session();
+    t.queue.push(reply(409, {}), reply(409, {}));
+    t.media.ensure({apiBase: API, credential, eager: true}); await flush();
+    await t.c.advance(5000);
+    t.media.ensure({apiBase: API, credential, eager: true}); await flush();
+    await t.c.advance(10000);
+    t.queue.push(granted('t1'));
+    t.media.ensure({apiBase: API, credential, eager: true}); await flush();
+    await t.c.advance(M.CAMERA_HANDOFF_MS);
+    t.emit({type: 'state', state: 'connected'});
+    if (healthy) await t.c.advance(M.HEALTHY_LIVE_MS);
+    t.emit({type: 'state', state: 'disconnected'});
+    assert.equal(t.media.status.mode, 'fallback');
+    assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), false);
+    await t.c.advance(M.CHECK_RETRY_MS);
+    t.queue.push(granted('t2'));
+    if (healthy) {
+      assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), true, 'first retry after 5 s again');
+    } else {
+      // Connected and dropped at once: the third failure waits 20 s.
+      assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), false, 'a bare connect is not healthy');
+      await t.c.advance(M.retryDelay(3) - M.CHECK_RETRY_MS);
+      assert.equal(t.media.ensure({apiBase: API, credential, eager: true}), true, 'retried after 20 s');
+    }
+  });
+}
 
 // PrecheckScreen with stub modules: the camera choice and the fallback photo.
 function precheckScreen({prepareImage} = {}) {
@@ -367,7 +377,8 @@ test('stop() while a start is still pending is deferred to onStartCommand, which
   const kt = read(SERVICE);
   assert.match(kt, /fun start\(context: Context\) \{\s*synchronized\(lock\) \{ stopRequested = false; pending\+\+ \}/);
   assert.match(kt, /catch \(e: Exception\) \{\s*synchronized\(lock\) \{ pending = \(pending - 1\)\.coerceAtLeast\(0\) \}/);
-  assert.match(kt, /fun stop\(context: Context\) \{\s*val deferred = synchronized\(lock\) \{ if \(pending > 0\) \{ stopRequested = true; true \} else false \}\s*if \(!deferred\) context\.stopService\(Intent\(context, PhoneMediaService::class\.java\)\)/);
+  // #18: the check and the stopService call share one critical section.
+  assert.match(kt, /fun stop\(context: Context\) \{\s*synchronized\(lock\) \{\s*if \(pending > 0\) stopRequested = true\s*else context\.stopService\(Intent\(context, PhoneMediaService::class\.java\)\)\s*\}\s*\}/);
   const body = kt.slice(kt.indexOf('override fun onStartCommand'), kt.indexOf('companion object'));
   assert.match(body, /val foreground = enterForeground\(\)\s*val stopNow = synchronized\(lock\) \{\s*pending = \(pending - 1\)\.coerceAtLeast\(0\)\s*\(stopRequested && pending == 0\)\.also \{ if \(it\) stopRequested = false \}\s*\}/);
   assert.match(body, /if \(!foreground \|\| stopNow\) \{\s*ServiceCompat\.stopForeground\(this, ServiceCompat\.STOP_FOREGROUND_REMOVE\)\s*stopSelf\(\)\s*\}/);
