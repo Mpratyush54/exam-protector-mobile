@@ -7,15 +7,16 @@ Setup, build and release gates: [docs/SETUP.md](docs/SETUP.md). This checkout is
 ## How it works
 
 ```
-phone app --HTTPS (pair, status, snapshots, unpair)--> Phone-Proctor server (Node/Express API)
+phone app --HTTPS (pair, status, snapshots, sensors, unpair)--> Phone-Proctor server (Node/Express API)
 ```
 
 1. **Pairing.** The invigilator's console shows the server address, session ID and a one-time pairing code (valid for five minutes, single use). The student enters them, agrees to the disclosure and grants the camera permission. The app redeems the code with `POST /api/v1/sessions/{id}/phone-pair` and receives a phone-only device credential that is kept in memory.
 2. **Status.** Before each snapshot the app calls `GET /api/v1/sessions/{id}/phone-status`. It captures only while the exam is running and the policy allows the camera; pause, camera-disabled policy, session end and credential revocation stop capture.
 3. **Snapshots.** The phone takes a still image silently at random 3-7 s intervals, re-encodes it on the device (`EvidenceImage` native module, max 300 KB), and uploads it with its SHA-256 to `POST /api/v1/sessions/{id}/phone-snapshots`. The UI shows "Stored securely" only after the server confirms it stored the asset. Temporary image files are deleted after every attempt.
-4. **Leaving.** Leaving the app, turning off the screen or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` and discards the credential. A new pairing code is needed to continue.
+4. **Sensors (phone lockdown mode).** While the exam runs (`sensors_enabled` in phone-status), the native `PhoneSensors` module reads the accelerometer, gyroscope, proximity, light and magnetometer at 25 Hz (never above 50 Hz); each second is reduced on the phone to a few features (motion, turn rate, degrees turned since the exam started, proximity near or far, a light bucket, magnetic field change), sent every 5 s in sequenced batches to `POST /api/v1/sessions/{id}/phone-sensors` and queued (bounded) while offline. The server decides what they mean. Pause, end, revocation and leaving stop it.
+5. **Leaving.** Leaving the app, turning off the screen or tapping Stop sharing sends a best-effort `POST /api/v1/sessions/{id}/phone-unpair` and discards the credential. A new pairing code is needed to continue.
 
-No audio or motion data is collected, and the app does not request the microphone. Pairing details can be typed, scanned from the console's QR code, or opened from a `phoneproctor://pair?...` link; they only fill the form, and the student still reviews, consents and pairs.
+No audio is collected and the app does not request the microphone. Sensor readings stay on the phone; only the per-second features above are sent, and never a location. Pairing details can be typed, scanned from the console's QR code, or opened from a `phoneproctor://pair?...` link; they only fill the form, and the student still reviews, consents and pairs.
 
 ## Stack
 

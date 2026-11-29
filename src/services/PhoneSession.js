@@ -149,7 +149,10 @@ export class PhoneSession {
     // server has no consent from this phone (or a guardian consent is missing); the
     // loop has stopped live video and takes no snapshots until consent is recorded.
     // cameraFacing: the snapshot camera ('back' or 'front'), sent with each snapshot.
-    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, keepMedia, onConsent, cameraFacing = 'back'} = options;
+    // sensors: optional PhoneSensorSession (phone lockdown mode). It runs while the
+    // server says sensors_enabled (the exam is running) and stops with live video:
+    // pause, end, revocation, a consent problem.
+    const {apiBase, credential, cameraRef, onStatus, onTerminal, media, sensors, keepMedia, onConsent, cameraFacing = 'back'} = options;
     this.onCleanupFailure = onTerminal;
     if (this.cleanupFailed) { onTerminal(CLEANUP_FAILED); return; }
     const generation = this.generation;
@@ -163,7 +166,7 @@ export class PhoneSession {
     let exam = 'waiting';
     const connection = () => (serverFailures === 0 ? 'connected' : serverFailures < SERVER_ERROR_LIMIT ? 'reconnecting' : 'error');
     const report = status => { if (current()) onStatus({captureAllowed, connection: connection(), exam, ...status}); };
-    const terminal = message => { this.stop(); media?.stop('ended'); onTerminal(message); };
+    const terminal = message => { this.stop(); media?.stop('ended'); sensors?.stop('ended'); onTerminal(message); };
     const discardLate = path => { if (path) RNFS.unlink(filePath(path)).catch(() => this._cleanupFailure()); };
     const request = async (url, init) => {
       const controller = new AbortController();
@@ -214,10 +217,15 @@ export class PhoneSession {
         if (refusal) {
           captureAllowed = false;
           media?.stop('consent');
+          sensors?.stop('consent');
           report({state: 'waiting', message: refusal.message});
           onConsent?.(refusal);
           return;
         }
+        // Sensor telemetry follows the server's sensors_enabled, not snapshot storage:
+        // on while the exam runs, off at a pause or whenever the server says so.
+        if (status.sensors_enabled === true) sensors?.ensure({apiBase, credential});
+        else sensors?.stop(exam === 'paused' ? 'paused' : 'not_enabled');
         if (status.may_capture !== true || status.camera_enabled !== true) {
           const message = status.camera_enabled === false ? 'Your exam policy has camera sharing turned off.'
             : status.desired === 'PAUSED' || status.observed === 'PAUSED' ? 'Your exam is paused. Camera sharing is off.'
@@ -274,7 +282,7 @@ export class PhoneSession {
         const {response, body} = upload;
         // Consent refusals (#123) before the generic 401/403: they keep the pairing.
         const refused = consentRefusal(response.status, body);
-        if (refused) { captureAllowed = false; media?.stop('consent'); report({state: 'waiting', message: refused.message}); onConsent?.(refused); return; }
+        if (refused) { captureAllowed = false; media?.stop('consent'); sensors?.stop('consent'); report({state: 'waiting', message: refused.message}); onConsent?.(refused); return; }
         if ([401, 403].includes(response.status)) { terminal('Your phone pairing expired or was revoked. Camera sharing has stopped. Ask your invigilator for a new code.'); return; }
         if (response.status === 409) { captureAllowed = false; report({state: 'waiting', message: 'Your exam state changed. Camera sharing is paused while the state is checked.'}); return; }
         if (response.status !== 201 || body.stored !== true || !body.asset_id) {

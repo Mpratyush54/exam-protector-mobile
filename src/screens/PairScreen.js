@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {NOTICES_UNAVAILABLE} from '../services/Consent';
-import {Archive, Camera, Check, Hash, KeyRound, Keyboard, LogOut, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
+import {Archive, Camera, Check, Compass, Hash, KeyRound, Keyboard, LogOut, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
 import {AppMark, Button, LargeTitle, Notice, Row, Section} from '../components/ui';
 import {radii, spacing, touch, type, useTheme} from '../theme';
 import {normalizeApiBase} from '../services/PhoneSession';
@@ -10,12 +10,17 @@ import {fetchConsentNotices} from '../services/Consent';
 // Consent and disclosure copy. It must match what the app does (PhoneMediaSession,
 // PhoneSession, native PhoneMedia); keep HelpScreen consistent with it.
 export const LIVE_VIDEO = 'While your exam runs, this phone streams live video from both of its cameras: the back camera shows your desk and laptop, the front camera shows the room and you. Invigilators watch it live and may look through the front camera at random moments. On phones that cannot use both cameras at once, the front camera is shown for a few seconds at random times. No audio is sent.';
+// Phone lockdown mode: follows the server's phone.sensors.v1 notice (notices.v4.json) and
+// what PhoneSensorSession / PhoneSensorFeatures send.
+export const SENSORS = 'While your exam runs, the phone also uses its motion, orientation, proximity, light and magnetic sensors (phone lockdown mode). Every second it works out a few numbers (how much it moved, how far it turned since the exam started, whether something is close to the screen, a rough light level, how much the magnetic field changed) and sends them, so invigilators can see if the phone is picked up or moved, held to your ear, covered or put away, or near another device. The sensor readings themselves, your location and sound are never sent. It stops when the exam is paused or ends, or you stop sharing.';
 export const SNAPSHOTS = 'If live video is not available for your exam, the phone instead captures camera images silently at random times, a few seconds apart. Invigilators can see these images.';
 // LIVE_VIDEO, KEPT and CONSENT follow the server's phone.live_video.v3 and
 // phone.snapshot.v1 notices (Phone-Proctor server/consent/notices.v3.json): both
 // cameras, invigilators looking through the front camera at random moments, clips
 // that start at a flag (never before it), the phone placement reference, and the
 // default retention periods. The consent recorded is always the server's text.
+// The built-in CONSENT is shown only by an older server without consent records; such a
+// server has no phone-sensors endpoint either, so no sensor telemetry is sent to it.
 export const KEPT = 'Live video is watched as it happens and is not recorded, except during the checks before the exam (room scan, desk check, ear check and phone placement) and in a short clip (usually 30 seconds, at most 2 minutes) that starts when an automatic check flags a moment. Nothing before the flag is recorded. The camera frame that raised a flag is kept as a still photo. When an invigilator accepts where your phone is placed, a small grey picture of what each camera sees is kept, encrypted and never shown to anyone, to notice if the phone is moved; it is deleted when your exam session ends or the exam closes. Snapshots, when used instead, are stored with your exam. By default, evidence of an exam with a flag that was not cleared is kept for one year after the exam closes; the rest is deleted about 90 days after the exam closes. Your institution may set other periods, and may keep evidence longer for an appeal or a legal reason.';
 export const CONSENT = 'I agree that during this exam this phone will share its cameras with the exam server: live video from both cameras (the back camera shows my desk and laptop, the front camera the room and me, and invigilators may look through it at random moments) or, if live video is not available, camera images captured silently at random times. Invigilators can see them live. Live video is not recorded except during the start-of-exam checks and in a short clip (usually 30 seconds, at most 2 minutes) that starts when an automatic check flags a moment; nothing before the flag is recorded, and the camera frame that raised the flag is kept as a still photo. When an invigilator accepts where my phone is placed, a small grey picture of what each camera sees is kept, encrypted and never shown, until my exam session ends or the exam closes. Snapshots are stored with my exam. By default, evidence of an exam with a flag that was not cleared is kept for one year after the exam closes and other evidence is deleted about 90 days after the exam closes; my institution may set other periods, and may keep evidence longer for an appeal or a legal reason. Before the exam starts, live video is shared only while I do a pre-exam check, and those checks are recorded.';
 /** Leaving the app ends sharing (LeaveDetector, App); keep HelpScreen and the live video notification consistent. */
@@ -147,8 +152,9 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
         <Section title="What you share" initiallyOpen>
           <Row multiline icon={Video} iconColor={t.icon.red} title="Live video" detail={LIVE_VIDEO}/>
           <Row multiline icon={Camera} iconColor={t.icon.blue} title="Camera snapshots" detail={SNAPSHOTS}/>
+          <Row multiline icon={Compass} iconColor={t.icon.purple} title="Phone sensors" detail={SENSORS}/>
           <Row multiline icon={Archive} iconColor={t.icon.orange} title="What is kept" detail={KEPT}/>
-          <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio is collected. During the room scan the motion sensor guides you on the phone only; motion data is never sent."/>
+          <Row multiline icon={Mic} iconColor={t.icon.grey} title="Microphone is off" detail="No audio is collected; the microphone is never used."/>
           <Row multiline icon={LogOut} iconColor={t.icon.red} title="Leaving the app" detail={LEAVING}/>
         </Section>
 

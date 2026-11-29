@@ -25,3 +25,16 @@ Text to paste into Play Console (App content). Keep it in step with `android/app
 ## Data safety (camera)
 
 Camera images and live video are collected only during a paired exam session, sent encrypted in transit to the exam organisation's server, used for exam invigilation only, and not shared with third parties. No audio is collected. Motion-sensor readings used to guide the room scan stay on the phone.
+
+## Sensors (phone lockdown mode)
+
+The app reads the accelerometer, gyroscope, proximity, ambient light and magnetometer while a paired exam is running (not before it starts, not while it is paused, not after it ends). Android needs no runtime permission for these sensors, so none is requested and nothing is added to the manifest.
+
+- **Sampling rate:** 25 Hz (`SENSOR_OPTIONS` in `src/services/PhoneSensorSession.js`), never above 50 Hz. Android 12+ caps apps without `HIGH_SAMPLING_RATE_SENSORS` at 200 Hz; the app stays far below that and does **not** declare `HIGH_SAMPLING_RATE_SENSORS`.
+- **No body sensors:** `BODY_SENSORS` / `BODY_SENSORS_BACKGROUND` (heart rate and similar) are not used or declared.
+- **No location:** no location permission; the magnetometer is used only as a change of field strength, never as a compass heading or position.
+- **No background use:** sensors are registered only while the app is in front during the exam; leaving the app ends sharing and unregisters them.
+
+## Data safety (sensors)
+
+Declare under **App activity → Other actions** (the Data safety form has no sensor category): "Phone movement and handling during the exam". Collected, not shared, processed ephemerally on the phone into per-second numbers (how much the phone moved or turned, whether something covers the screen, a light level, a magnetic field change); only those numbers are sent, encrypted in transit, to the exam organisation's server. Purpose: **Fraud prevention, security and compliance** (exam integrity). Required for exams that use the phone; the student agrees to the sensor notice before pairing and can withdraw consent. Not used for advertising, analytics or profiling, and not linked to location. The server deletes the recent numbers when the exam session ends; review flags derived from them are kept with the exam evidence.

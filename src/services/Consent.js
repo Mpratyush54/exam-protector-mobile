@@ -19,7 +19,9 @@
 //
 // No React Native imports: fetch is injected so this is unit-tested in Node.
 
-export const PHONE_CAPABILITIES = Object.freeze(['live_video', 'snapshot']);
+// 'sensors': phone lockdown mode (phone.sensors.v1, notice file v4). An older server has no
+// such notice; then nothing is shown for it and the app sends no telemetry (sensors_enabled).
+export const PHONE_CAPABILITIES = Object.freeze(['live_video', 'snapshot', 'sensors']);
 export const NOTICE_TIMEOUT_MS = 8000;
 export const NOTICES_UNAVAILABLE = 'Couldn\'t load the consent notice from your exam server. Check the server address and your connection, then try again.';
 
