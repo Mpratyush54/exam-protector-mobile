@@ -28,6 +28,12 @@ export const LIVE_RETRY_MS = 60000;
 /** While a pre-exam check is on screen, live video is first retried after this long, then backs off (retryDelay). */
 export const CHECK_RETRY_MS = 5000;
 /**
+ * Live video that stayed connected this long was healthy: a drop after it starts
+ * the back-off over. A bare 'connected' event is not enough, or a server that
+ * accepts live video and drops it at once is retried every 5 s forever (#18).
+ */
+export const HEALTHY_LIVE_MS = 10000;
+/**
  * Without any server time in the token response the expiry can only be read on
  * the phone's clock, which may be off: refresh at least this often then (#17).
  */
@@ -145,6 +151,7 @@ export class PhoneMediaSession {
     for (const id of this.timers || []) this.clear(id);
     this.timers = [];
     this.refreshRetry = null;
+    this.healthyTimer = null;
   }
 
   /**
@@ -221,7 +228,7 @@ export class PhoneMediaSession {
         if (event.state === 'disconnected' || event.state === 'error') this._fallback(event.reason || 'disconnected');
         // A state change means the native session (re)started its camera.
         else {
-          if (event.state === 'connected') this.failures = 0;
+          this._watchHealthy(event.state === 'connected', generation);
           this._set({state: event.state, stalled: false});
         }
         break;
@@ -243,6 +250,27 @@ export class PhoneMediaSession {
         break;
       default:
     }
+  }
+
+  /**
+   * Reset the back-off once live video has stayed connected for HEALTHY_LIVE_MS
+   * in one stretch (#18). Leaving 'connected' (reconnecting) restarts the window;
+   * a fallback or stop() clears the timer with the others.
+   */
+  _watchHealthy(connected, generation) {
+    if (!connected) {
+      if (this.healthyTimer != null) {
+        this.clear(this.healthyTimer);
+        this.timers = (this.timers || []).filter(x => x !== this.healthyTimer);
+        this.healthyTimer = null;
+      }
+      return;
+    }
+    if (this.healthyTimer != null) return;
+    this.healthyTimer = this._timer(() => {
+      this.healthyTimer = null;
+      if (generation === this.generation && this.status.mode === 'live' && this.status.state === 'connected') this.failures = 0;
+    }, HEALTHY_LIVE_MS);
   }
 
   /**
