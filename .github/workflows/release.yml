@@ -159,7 +159,7 @@ jobs:
           cp "$apk" "dist/phone-proctor-companion-$NAME$SUFFIX.apk"
           cp "$aab" "dist/phone-proctor-companion-$NAME$SUFFIX.aab"
           (cd dist && sha256sum -- * > SHA256SUMS)
-          { echo '```'; echo "$badging"; grep -E 'Signer #1 certificate (DN|SHA-256)' <<< "$certs"; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; echo "$badging"; grep -E 'certificate (DN|SHA-256 digest)' <<< "$certs" || true; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
