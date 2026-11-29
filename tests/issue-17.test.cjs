@@ -376,7 +376,7 @@ test('onStartCommand calls startForeground before every stopSelf', () => {
 test('stop() while a start is still pending is deferred to onStartCommand, which enters the foreground first', () => {
   const kt = read(SERVICE);
   assert.match(kt, /fun start\(context: Context\) \{\s*synchronized\(lock\) \{ stopRequested = false; pending\+\+ \}/);
-  assert.match(kt, /catch (e: Exception) {[sS]*?synchronized(lock) {s*pending = (pending - 1).coerceAtLeast(0)/);
+  assert.match(kt, /catch \(e: Exception\) \{[\s\S]*?synchronized\(lock\) \{\s*pending = \(pending - 1\)\.coerceAtLeast\(0\)/);
   // #18: the check and the stopService call share one critical section.
   assert.match(kt, /fun stop\(context: Context\) \{\s*synchronized\(lock\) \{\s*if \(pending > 0\) stopRequested = true\s*else context\.stopService\(Intent\(context, PhoneMediaService::class\.java\)\)\s*\}\s*\}/);
   const body = kt.slice(kt.indexOf('override fun onStartCommand'), kt.indexOf('companion object'));
