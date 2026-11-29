@@ -146,9 +146,15 @@ PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true
 
 On CI, pass the same names as secret environment variables and decode the keystore from a secret into a temporary file. Check the result with `keytool -list -v -keystore <file>` and, after a build, `apksigner verify --print-certs app-release.apk` (from the SDK build-tools): the certificate must be the upload key, not `CN=Android Debug`. Enroll the app in Play App Signing at the first upload.
 
+### Release workflow (CI)
+
+Pushing a tag `vX.Y.Z` (or `vX.Y.Z-rc.N`) runs `.github/workflows/release.yml`: `npm test`, then `bundleRelease` and `assembleRelease`, checks the application ID, version and signing certificate, and attaches `phone-proctor-companion-<version>.aab`, `.apk` and `SHA256SUMS` to a GitHub Release. `versionName` is the tag without `v`; `versionCode` is `MAJOR*1000000 + MINOR*10000 + PATCH*100 + (pre-release number, or 99 for a final release)` (MINOR and PATCH below 100), passed to Gradle as `PHONE_PROCTOR_VERSION_NAME` / `PHONE_PROCTOR_VERSION_CODE` (environment or Gradle properties; local builds default to `0.2.0` / `2`).
+
+Repository secrets (Settings -> Secrets and variables -> Actions) for an upload-key build: `ANDROID_UPLOAD_KEYSTORE_BASE64` (`base64 -w0 phone-proctor-upload.p12`, or `[Convert]::ToBase64String([IO.File]::ReadAllBytes(...))` in PowerShell), `PHONE_PROCTOR_UPLOAD_STORE_PASSWORD`, `PHONE_PROCTOR_UPLOAD_KEY_ALIAS`, `PHONE_PROCTOR_UPLOAD_KEY_PASSWORD`. With them the workflow sets `PHONE_PROCTOR_REQUIRE_RELEASE_SIGNING=true`. Without them it generates a throwaway development key on the runner, the files and version are named `-devsigned`, the release is a pre-release and says not to distribute it. Uploading the `.aab` to Play Console stays manual.
+
 ### Application ID
 
-The application ID and Kotlin package are `org.phoneproctor.companion` (the desktop app uses `org.phoneproctor.exam`, the probe `org.phoneproctor.probe`). The owner confirmed this ID on 2026-11-28; it can never change once the app is published. The launcher name is "Phone Proctor". Version: `versionCode 2`, `versionName 0.2.0`.
+The application ID and Kotlin package are `org.phoneproctor.companion` (the desktop app uses `org.phoneproctor.exam`, the probe `org.phoneproctor.probe`). The owner confirmed this ID on 2026-11-28; it can never change once the app is published. The launcher name is "Phone Proctor". Version: `versionCode 2`, `versionName 0.2.0` for local builds; release builds take them from the tag (see Release workflow).
 
 ## 16 KB page size
 
