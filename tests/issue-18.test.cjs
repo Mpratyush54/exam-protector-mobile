@@ -184,3 +184,10 @@ test('start() still counts the pending start under the same lock, and onStartCom
   const body = kt.slice(kt.indexOf('override fun onStartCommand'), kt.indexOf('companion object'));
   assert.match(body, /val foreground = enterForeground\(\)\s*val stopNow = synchronized\(lock\) \{\s*pending = \(pending - 1\)\.coerceAtLeast\(0\)\s*\(stopRequested && pending == 0\)\.also \{ if \(it\) stopRequested = false \}\s*\}/);
 });
+
+test('a failed start() honours a stop() that was deferred to it', () => {
+  const kt = read(SERVICE);
+  const body = kt.slice(kt.indexOf('fun start(context: Context)'), kt.indexOf('fun stop(context: Context)'));
+  const handler = body.slice(body.indexOf('catch (e: Exception)'));
+  assert.match(handler, /synchronized\(lock\) \{[\s\S]*pending = \(pending - 1\)\.coerceAtLeast\(0\)[\s\S]*if \(stopRequested && pending == 0\)[\s\S]*context\.stopService\(/);
+});

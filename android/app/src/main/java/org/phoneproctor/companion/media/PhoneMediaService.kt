@@ -118,7 +118,15 @@ class PhoneMediaService : Service() {
       synchronized(lock) { stopRequested = false; pending++ }
       try { ContextCompat.startForegroundService(context, Intent(context, PhoneMediaService::class.java)) }
       catch (e: Exception) {
-        synchronized(lock) { pending = (pending - 1).coerceAtLeast(0) }
+        // A stop() that arrived while this start was pending was deferred to it; with the start
+        // failed, honour it here so an earlier instance does not stay up (#149).
+        synchronized(lock) {
+          pending = (pending - 1).coerceAtLeast(0)
+          if (stopRequested && pending == 0) {
+            stopRequested = false
+            context.stopService(Intent(context, PhoneMediaService::class.java))
+          }
+        }
         Log.w(PhoneMediaEngine.TAG, "foreground service start failed: ${e.message}")
       }
     }
