@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Alert, AppState, Linking, NativeEventEmitter, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
+import {Alert, AppState, BackHandler, Linking, NativeEventEmitter, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
 import {Activity, CircleHelp, QrCode} from 'lucide-react-native';
 import PairScreen from './src/screens/PairScreen';
 import StatusScreen from './src/screens/StatusScreen';
@@ -7,6 +7,7 @@ import HelpScreen from './src/screens/HelpScreen';
 import ScannerScreen from './src/screens/ScannerScreen';
 import CameraStream from './src/components/CameraView';
 import LivePreview from './src/components/LivePreview';
+import NetInfo from '@react-native-community/netinfo';
 import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TabBar} from './src/components/ui';
 import PhoneSession, {normalizeApiBase, pairPhone, unpairPhone} from './src/services/PhoneSession';
@@ -17,6 +18,7 @@ import {WITHDRAWN, submitConsent, withdrawConsent} from './src/services/Consent'
 import PrecheckScreen from './src/screens/PrecheckScreen';
 import {parsePairingUri} from './src/services/pairingUri';
 import {pairingPermissionResult, pairingPermissions} from './src/services/Permissions';
+import {backPressAction} from './src/services/BackPress';
 import {spacing, type, useTheme} from './src/theme';
 
 const LEFT_APP = 'Sharing stopped because you left the app or turned off the screen. Ask your invigilator for a new pairing code to continue.';
@@ -221,6 +223,24 @@ function PhoneProctor() {
     const windowSub = WindowStateModule ? new NativeEventEmitter(WindowStateModule).addListener('WindowStateEvent', event => leaveRef.current.multiWindow(!!event?.multiWindow)) : null;
     return () => { mounted.current = false; sub.remove(); blur.remove(); focus.remove(); windowSub?.remove(); stop(); };
   }, []);
+  // Network back after an outage (#17): live video that gave up on a network error
+  // is retried on the next status round trip instead of after the 60 s back-off.
+  useEffect(() => {
+    let wasOnline = true;
+    return NetInfo.addEventListener(net => {
+      const online = net?.isConnected !== false && net?.isInternetReachable !== false;
+      if (online && !wasOnline) mediaRef.current.networkRestored();
+      wasOnline = online;
+    });
+  }, []);
+  // Android Back (#17): while paired it never leaves the app (leaving stops sharing
+  // and unpairs). Registered once at mount: the check and scanner screens add
+  // their handlers later, so theirs run first.
+  const onBackRef = useRef(() => false);
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => onBackRef.current());
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     if (!active || !credentialRef.current) return undefined;
@@ -379,7 +399,14 @@ function PhoneProctor() {
     setError(''); setScanning(true);
   }
   const confirmWithdraw = () => confirm('Withdraw your consent?', 'This phone’s camera, live video and snapshots stop now, and the exam server and your invigilator are told. Your exam may not be able to continue without them. You can agree again later from the Pair tab.', [{text:'Keep sharing',style:'cancel'},{text:'Withdraw',style:'destructive',onPress:withdraw}]);
+  const confirmUnpair = () => confirm('Unpair this phone?', 'You will need a new code from your invigilator to pair again.', [{text:'Stay paired',style:'cancel'},{text:'Unpair',style:'destructive',onPress:()=>stop('disconnected','Unpaired. Ask your invigilator for a new pairing code to pair again.')}]);
   const confirmStop = () => confirm('Stop sharing?', 'Live video and camera snapshots will stop and the exam server will be told this phone left. You will need a new code from your invigilator to pair again.', [{text:'Keep sharing',style:'cancel'},{text:'Stop sharing',style:'destructive',onPress:()=>stop('disconnected','Sharing stopped. Ask your invigilator for a new pairing code to pair again.')}]);
+  onBackRef.current = () => {
+    const action = backPressAction({state: currentState.current, tab});
+    if (action.tab) setTab(action.tab);
+    else if (action.confirm && !dialogOpen.current) (action.confirm === 'stop' ? confirmStop : confirmUnpair)();
+    return action.handled;
+  };
 
   function openSelfTest(link) {
     if (!__DEV__ || ['connected','connecting','permissions','consent'].includes(currentState.current)) return;

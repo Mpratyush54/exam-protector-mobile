@@ -57,6 +57,16 @@ export async function captureStill({live, camera}) {
   }
 }
 
+/**
+ * Which camera the check shows (#17): the live preview only once live video is
+ * live. While it is requested or unavailable the snapshot camera stays mounted,
+ * so retrying live video never unmounts it and 'Take photo' works in fallback.
+ * (_goLive waits CAMERA_HANDOFF_MS after 'live' for this view to release the camera.)
+ */
+export function checkCamera(media) {
+  return media?.mode === 'live' ? 'live' : 'snapshot';
+}
+
 function ProgressRing({progress, label, sublabel}) {
   const t = useTheme();
   const size = 132;
@@ -192,10 +202,8 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   const chip = phase === 'running' || phase === 'sending' ? ['info', phase === 'sending' ? 'Sending…' : 'In progress'] : stepChip(step);
   const message = stepMessage(step, notice);
 
-  let camera;
-  if (live) camera = <LivePreview/>;
-  else if (mediaStarting) camera = <View style={s.center}><ActivityIndicator color={t.onScrim}/><Text style={[type.footnote, {color: t.onScrim}]}>Starting live video…</Text></View>;
-  else camera = <CameraStream ref={cameraRef} isActive cameraType="back"/>;
+  // 'Starting live video…' is on the video line; the snapshot camera stays mounted meanwhile.
+  const camera = checkCamera(media) === 'live' ? <LivePreview/> : <CameraStream ref={cameraRef} isActive cameraType="back"/>;
 
   const overlay = phase === 'running' && guide.ring
     ? <View style={s.overlayCenter} pointerEvents="none"><ProgressRing progress={ringProgress} label={ringLabel} sublabel={sensorProgress ? 'turned (estimate)' : 'elapsed'}/></View>
@@ -281,7 +289,6 @@ const s = StyleSheet.create({
   scroll: {flexGrow: 0, flexShrink: 1},
   panelContent: {paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.md},
   actions: {paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.md, borderTopWidth: StyleSheet.hairlineWidth},
-  center: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm},
   overlayCenter: {...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center'},
   overlayBottom: {...StyleSheet.absoluteFillObject, justifyContent: 'flex-end', padding: spacing.lg, paddingBottom: 48},
   prompt: {borderRadius: radii.lg, padding: spacing.lg},

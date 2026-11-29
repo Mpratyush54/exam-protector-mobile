@@ -26,7 +26,8 @@ import org.phoneproctor.companion.R
 class PhoneMediaService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+  /** The ongoing "Live video is on" notice (creates its channel on first use). */
+  private fun notification(): Notification {
     val manager = getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(CHANNEL) == null) {
       manager.createNotificationChannel(NotificationChannel(CHANNEL, "Live exam video", NotificationManager.IMPORTANCE_LOW).apply {
@@ -38,7 +39,7 @@ class PhoneMediaService : Service() {
     }
     val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-    val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
+    return NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle("Live video is on")
       .setContentText(TEXT)
@@ -48,13 +49,51 @@ class PhoneMediaService : Service() {
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setContentIntent(open)
       .build()
+  }
+
+  /** Fallback when building the full notice failed. */
+  private fun minimalNotification(): Notification = NotificationCompat.Builder(this, CHANNEL)
+    .setSmallIcon(R.mipmap.ic_launcher)
+    .setContentTitle("Live video is on")
+    .setSilent(true)
+    .build()
+
+  /**
+   * Calls startForeground (#17). A service started with startForegroundService
+   * must call it before it stops, or Android raises "Context.startForegroundService()
+   * did not then call Service.startForeground()". Everything that can fail (the
+   * channel, the PendingIntent, the notification) is inside the try, and a failure
+   * there is retried with a minimal notification. Returns true when the service is
+   * in the foreground; false when Android refused (for example the app is no longer
+   * in the foreground: publishing then continues only while the activity is
+   * visible, so no service is needed).
+   */
+  private fun enterForeground(): Boolean {
     try {
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), CAMERA_TYPE)
+      return true
     } catch (e: Exception) {
-      // Not allowed (for example the app is no longer in the foreground): publishing
-      // continues only while the activity is visible, so no service is needed.
       Log.w(PhoneMediaEngine.TAG, "camera foreground service not started: ${e.message}")
+    }
+    try {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, minimalNotification(), CAMERA_TYPE)
+      return true
+    } catch (e: Exception) {
+      Log.w(PhoneMediaEngine.TAG, "camera foreground service refused: ${e.message}")
+    }
+    return false
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // startForeground first, on every path: stopSelf comes only after it.
+    val foreground = enterForeground()
+    val stopNow = synchronized(lock) {
+      pending = (pending - 1).coerceAtLeast(0)
+      (stopRequested && pending == 0).also { if (it) stopRequested = false }
+    }
+    // A stop() that arrived before this start ran (leave() racing the start), or Android refused.
+    if (!foreground || stopNow) {
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
       stopSelf()
     }
     return START_NOT_STICKY
@@ -63,16 +102,30 @@ class PhoneMediaService : Service() {
   companion object {
     private const val CHANNEL = "live_video"
     private const val NOTIFICATION_ID = 4107
+    private val CAMERA_TYPE = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
     /** Keep in step with the app's "leaving the app" text (PairScreen LEAVING, HelpScreen, LeaveDetector). */
     const val TEXT = "Your exam can see this phone's camera. Leaving the app, or pulling down notifications for more than 15 seconds, stops sharing."
 
+    // Starts sent with startForegroundService whose onStartCommand has not run yet,
+    // and a stop() that arrived meanwhile (#17). Stopping such a service before it
+    // calls startForeground crashes the app, so that stop is left to onStartCommand,
+    // which enters the foreground first. start() and stop() run on several threads.
+    private val lock = Any()
+    private var pending = 0
+    private var stopRequested = false
+
     fun start(context: Context) {
+      synchronized(lock) { stopRequested = false; pending++ }
       try { ContextCompat.startForegroundService(context, Intent(context, PhoneMediaService::class.java)) }
-      catch (e: Exception) { Log.w(PhoneMediaEngine.TAG, "foreground service start failed: ${e.message}") }
+      catch (e: Exception) {
+        synchronized(lock) { pending = (pending - 1).coerceAtLeast(0) }
+        Log.w(PhoneMediaEngine.TAG, "foreground service start failed: ${e.message}")
+      }
     }
 
     fun stop(context: Context) {
-      context.stopService(Intent(context, PhoneMediaService::class.java))
+      val deferred = synchronized(lock) { if (pending > 0) { stopRequested = true; true } else false }
+      if (!deferred) context.stopService(Intent(context, PhoneMediaService::class.java))
     }
   }
 }

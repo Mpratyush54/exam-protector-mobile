@@ -6,7 +6,12 @@
 // media token. 200 -> the native PhoneMedia module streams the cameras and the
 // loop skips snapshots. 409 (policy is not "livekit", or the exam is not in a
 // publishable state), 503 (live media not configured), a network error or a
-// native failure -> snapshots continue and live video is tried again later.
+// native failure -> snapshots continue and live video is tried again later:
+// after 5, 10, 20, 40 s, then every 60 s (retryDelay). A server refusal
+// (409/503, invalid grant) waits the 60 s back-off on the snapshot loop; a
+// network failure is retried as soon as the server answers again (ensure() is
+// only called after a status round trip succeeded) or the network returns
+// (networkRestored()), so live video comes back promptly after an outage (#17).
 // Pause, end, revocation and leaving the app stop live video exactly like they
 // stop snapshots (PhoneSession calls stop(), App calls stop()).
 //
@@ -20,8 +25,13 @@ export const MIN_REFRESH_DELAY_MS = 10000;
 export const REFRESH_RETRY_MS = 30000;
 /** After a fallback to snapshots, try live video again after this long. */
 export const LIVE_RETRY_MS = 60000;
-/** While a pre-exam check is on screen, live video is retried this often instead. */
+/** While a pre-exam check is on screen, live video is first retried after this long, then backs off (retryDelay). */
 export const CHECK_RETRY_MS = 5000;
+/**
+ * Without any server time in the token response the expiry can only be read on
+ * the phone's clock, which may be off: refresh at least this often then (#17).
+ */
+export const UNVERIFIED_REFRESH_MAX_MS = 300000;
 /** Time for the snapshot camera view to release the camera before streaming opens it. */
 export const CAMERA_HANDOFF_MS = 600;
 export const TOKEN_TIMEOUT_MS = 10000;
@@ -53,7 +63,33 @@ export async function requestMediaToken({apiBase, credential, fetch, signal}) {
     headers: {'authorization': `Bearer ${credential.refresh_token}`, 'x-device-credential-id': credential.device_credential_id},
   });
   const body = await response.json().catch(() => ({}));
-  return {status: response.status, body};
+  let serverDate = null;
+  try { serverDate = response.headers?.get?.('date') ?? null; } catch (_) { serverDate = null; }
+  return {status: response.status, body, serverDate};
+}
+
+/** Back-off after `failures` consecutive failed tries: 5, 10, 20, 40 s, then LIVE_RETRY_MS. */
+export function retryDelay(failures) {
+  return Math.min(LIVE_RETRY_MS, CHECK_RETRY_MS * 2 ** Math.max(0, failures - 1));
+}
+
+/** The network failed, not the server's decision: worth retrying as soon as the server answers again. */
+export function networkReason(reason) {
+  return reason === 'network' || reason === 'disconnected' || /^http_5\d\d$/.test(String(reason));
+}
+
+const instant = value => (typeof value === 'number' ? value : Date.parse(value));
+const serverTimes = (body, serverDate) => [body?.server_time, serverDate].filter(value => value != null).map(instant).filter(Number.isFinite);
+
+/**
+ * How long the token lives, from the moment the response arrived (#17): its
+ * expiry against the server's clock (body server_time, else the HTTP Date
+ * header), so a phone clock that is off cannot skew it. Without either, the
+ * phone's clock is the only reference; the caller caps that case.
+ */
+export function tokenLifetimeMs(body, serverDate, phoneNow) {
+  const [serverNow] = serverTimes(body, serverDate);
+  return Date.parse(body?.expires_at) - (serverNow ?? phoneNow);
 }
 
 export class PhoneMediaSession {
@@ -67,6 +103,9 @@ export class PhoneMediaSession {
     this.generation = 0;
     this.status = MEDIA_OFF;
     this.retryAt = 0;
+    this.eagerRetryAt = 0;
+    // Failed tries since live video last connected (or since stop()): the retry back-off.
+    this.failures = 0;
     this.onChange = null;
     this.checking = false;
   }
@@ -105,6 +144,7 @@ export class PhoneMediaSession {
   _clearTimers() {
     for (const id of this.timers || []) this.clear(id);
     this.timers = [];
+    this.refreshRetry = null;
   }
 
   /**
@@ -116,7 +156,7 @@ export class PhoneMediaSession {
   ensure({apiBase, credential, eager = false}) {
     if (!this.supported || !apiBase || !credential) return false;
     if (this.ownsCamera) return true;
-    if (this.status.mode === 'fallback' && this.now() < (eager ? this.fallbackAt + CHECK_RETRY_MS : this.retryAt)) return false;
+    if (this.status.mode === 'fallback' && this.now() < (eager ? this.eagerRetryAt : this.retryAt)) return false;
     this.apiBase = apiBase;
     this.credential = credential;
     this._begin();
@@ -150,20 +190,20 @@ export class PhoneMediaSession {
     if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
       this._fallback(result.status === 403 ? 'consent_required' : 'guardian_consent_required');
       this.retryAt = Number.POSITIVE_INFINITY;
-      this.fallbackAt = Number.POSITIVE_INFINITY;
+      this.eagerRetryAt = Number.POSITIVE_INFINITY;
       this.onConsent?.({kind: result.status === 403 ? 'consent' : 'guardian', message: typeof result.body?.error === 'string' ? result.body.error : ''});
       return;
     }
     if (result.status !== 200) { this._fallback(result.status === 409 ? 'not_allowed' : result.status === 503 ? 'not_configured' : `http_${result.status}`); return; }
     if (!validGrant(result.body, this.development)) { this._fallback('invalid_grant'); return; }
-    this._goLive(result.body, generation);
+    this._goLive(result.body, generation, result.serverDate);
   }
 
-  _goLive(grant, generation) {
+  _goLive(grant, generation, serverDate = null) {
     this._set({mode: 'live', state: 'connecting'});
     this.unsubscribe?.();
     this.unsubscribe = this.subscribe ? this.subscribe(event => this._onNative(event, generation)) : null;
-    this._scheduleRefresh(grant.expires_at, generation);
+    this._scheduleRefresh(grant, serverDate, generation);
     // Give the snapshot camera view time to unmount and release the camera.
     this._timer(() => {
       if (generation !== this.generation) return;
@@ -180,7 +220,10 @@ export class PhoneMediaSession {
       case 'state':
         if (event.state === 'disconnected' || event.state === 'error') this._fallback(event.reason || 'disconnected');
         // A state change means the native session (re)started its camera.
-        else this._set({state: event.state, stalled: false});
+        else {
+          if (event.state === 'connected') this.failures = 0;
+          this._set({state: event.state, stalled: false});
+        }
         break;
       case 'cameraRecovered':
         this._set({stalled: false});
@@ -202,8 +245,13 @@ export class PhoneMediaSession {
     }
   }
 
-  _scheduleRefresh(expiresAt, generation) {
-    const delay = Math.max(MIN_REFRESH_DELAY_MS, Date.parse(expiresAt) - this.now() - REFRESH_LEAD_MS);
+  /**
+   * The delay runs from receipt (a timer, not the wall clock), and the token's
+   * lifetime comes from the server's clock (tokenLifetimeMs, #17).
+   */
+  _scheduleRefresh(grant, serverDate, generation) {
+    let delay = Math.max(MIN_REFRESH_DELAY_MS, tokenLifetimeMs(grant, serverDate, this.now()) - REFRESH_LEAD_MS);
+    if (!serverTimes(grant, serverDate).length) delay = Math.min(delay, UNVERIFIED_REFRESH_MAX_MS);
     this._timer(() => this._refresh(generation), delay);
   }
 
@@ -214,12 +262,32 @@ export class PhoneMediaSession {
     if (generation !== this.generation || this.status.mode !== 'live') return;
     if (result?.status === 200 && validGrant(result.body, this.development)) {
       this.native.refreshToken?.(result.body.token);
-      this._scheduleRefresh(result.body.expires_at, generation);
+      this._scheduleRefresh(result.body, result.serverDate, generation);
       return;
     }
     // The connection stays up on the current token; pause, end or revocation are
     // detected by the status loop, which calls stop().
-    this._timer(() => this._refresh(generation), REFRESH_RETRY_MS);
+    this.refreshRetry = this._timer(() => { this.refreshRetry = null; this._refresh(generation); }, REFRESH_RETRY_MS);
+  }
+
+  /**
+   * The phone is online again after an outage (#17). Live video that gave up on
+   * the network is retried on the next ensure() instead of after the back-off,
+   * and a token refresh waiting to be retried runs now. A server refusal (409,
+   * 503, consent) keeps its wait.
+   */
+  networkRestored() {
+    if (this.status.mode === 'fallback' && networkReason(this.status.reason)) {
+      this.failures = 0;
+      this.retryAt = 0;
+      this.eagerRetryAt = 0;
+    } else if (this.status.mode === 'live' && this.refreshRetry) {
+      const id = this.refreshRetry;
+      this.refreshRetry = null;
+      this.clear(id);
+      this.timers = (this.timers || []).filter(x => x !== id);
+      this._refresh(this.generation);
+    }
   }
 
   _fallback(reason) {
@@ -231,8 +299,14 @@ export class PhoneMediaSession {
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (wasLive) Promise.resolve().then(() => this.native.stop()).catch(() => {});
+    // Back-off (#17): with a check open (eager) 5, 10, 20, 40, then 60 s, so a
+    // refused live video does not restart every 5 s. A network failure uses the
+    // same short back-off on the snapshot loop; a server refusal waits LIVE_RETRY_MS.
+    this.failures++;
     this.fallbackAt = this.now();
-    this.retryAt = this.fallbackAt + LIVE_RETRY_MS;
+    const backoff = retryDelay(this.failures);
+    this.eagerRetryAt = this.fallbackAt + backoff;
+    this.retryAt = this.fallbackAt + (networkReason(reason) ? backoff : LIVE_RETRY_MS);
     this._set({mode: 'fallback', state: 'idle', cameraMode: null, camera: null, reason: String(reason), stalled: false});
   }
 
@@ -246,6 +320,8 @@ export class PhoneMediaSession {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.retryAt = 0;
+    this.eagerRetryAt = 0;
+    this.failures = 0;
     if (wasLive) Promise.resolve().then(() => this.native.stop()).catch(() => {});
     if (this.status.mode !== 'off') this._set({...MEDIA_OFF, reason: String(reason)});
   }
