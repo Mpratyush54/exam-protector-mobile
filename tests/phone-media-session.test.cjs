@@ -44,7 +44,9 @@ const flush = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(
 
 const SESSION = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
 const credential = {session_id: SESSION, device_credential_id: 'device', refresh_token: 'private'};
-const reply = (status, body = {}) => ({status, ok: status >= 200 && status < 300, json: async () => body});
+const reply = (status, body = {}, headers = {}) => ({status, ok: status >= 200 && status < 300, json: async () => body, headers: {get: name => headers[name.toLowerCase()] ?? null}});
+// The server's clock, as every HTTP server sends it: the token lifetime is read against it (#17).
+const dated = clock => ({date: new Date(clock.t).toUTCString()});
 const grant = (clock, token = 'token-1', ttlMs = 600000) => ({url: 'wss://media.example', token, room: 'exam-x', identity: 'id', sources: ['camera'], expires_at: new Date(clock.t + ttlMs).toISOString()});
 
 function setup({replies = [], development = false} = {}) {
@@ -101,13 +103,13 @@ test('a 200 grant starts native streaming after the camera handoff with the agre
 
 test('the token is refreshed two minutes before it expires and passed to the native module', async () => {
   const t = setup();
-  t.queue.push(clock => reply(200, grant(clock, 'token-1', 600000)));
+  t.queue.push(clock => reply(200, grant(clock, 'token-1', 600000), dated(clock)));
   t.media.ensure({apiBase: 'https://exams.example', credential});
   await flush();
   await t.clock.advance(M.CAMERA_HANDOFF_MS);
   assert.deepEqual(t.clock.delays(), [600000 - M.REFRESH_LEAD_MS], 'one refresh timer, 8 minutes after issue');
   const started = Date.parse('2026-11-28T10:00:00Z');
-  t.queue.push(clock => reply(200, grant(clock, 'token-2', 600000)));
+  t.queue.push(clock => reply(200, grant(clock, 'token-2', 600000), dated(clock)));
   await t.clock.advance(480000 - M.CAMERA_HANDOFF_MS - 1);
   assert.equal(t.calls.refresh.length, 0, 'not refreshed early');
   await t.clock.advance(1);
@@ -116,7 +118,7 @@ test('the token is refreshed two minutes before it expires and passed to the nat
   assert.equal(t.calls.stop, 0, 'refresh never interrupts the stream');
   // The next refresh is scheduled from the new expiry.
   assert.deepEqual(t.clock.delays(), [480000]);
-  t.queue.push(clock => reply(200, grant(clock, 'token-3', 600000)));
+  t.queue.push(clock => reply(200, grant(clock, 'token-3', 600000), dated(clock)));
   await t.clock.advance(480000);
   assert.deepEqual(t.calls.refresh, ['token-2', 'token-3']);
 });
