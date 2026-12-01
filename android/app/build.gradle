@@ -202,6 +202,16 @@ android {
             buildConfigField "boolean", "REVIEW_SCREENSHOTS", project.hasProperty('reviewScreenshots') ? "true" : "false"
             versionNameSuffix "-preview"
         }
+        // Self-contained build for hands-on runs against a LOCAL test server over adb reverse:
+        // like preview (bundled JavaScript, no Metro, not debuggable, development key), plus
+        // plain http to 127.0.0.1/localhost only (src/localtest network config). Build with
+        // ENTRY_FILE=index.localtest.js so the bundle accepts the loopback http address.
+        // Never uploaded to a store.
+        localtest {
+            initWith preview
+            matchingFallbacks = ['release']
+            versionNameSuffix "-localtest"
+        }
     }
 }
 

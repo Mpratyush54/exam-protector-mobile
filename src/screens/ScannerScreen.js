@@ -1,4 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
+import {LOCAL_TEST_NETWORK} from '../config/localNetwork';
 import {BackHandler, Pressable, StatusBar, StyleSheet, Text, View} from 'react-native';
 import {Camera} from 'react-native-camera-kit';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -34,7 +35,7 @@ export default function ScannerScreen({onResult, onCancel, onManual}) {
     // The analyser reports every frame; only react to a new code or after a pause.
     if (text === last.current.text && now - last.current.at < REPEAT_MS) return;
     last.current = {text, at: now};
-    const parsed = parsePairingUri(text, {development: __DEV__});
+    const parsed = parsePairingUri(text, {development: LOCAL_TEST_NETWORK});
     if (!parsed.ok) { setMessage(parsed.error); return; }
     done.current = true;
     onResult(parsed);

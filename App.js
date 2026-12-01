@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {LOCAL_TEST_NETWORK} from './src/config/localNetwork';
 import {Alert, AppState, BackHandler, Linking, NativeEventEmitter, StatusBar, StyleSheet, View, Text, PermissionsAndroid, Platform, NativeModules} from 'react-native';
 import {Activity, CircleHelp, QrCode} from 'lucide-react-native';
 import PairScreen from './src/screens/PairScreen';
@@ -39,7 +40,7 @@ const inMultiWindow = () => (WindowStateModule?.isInMultiWindowMode ? WindowStat
 function createMediaSession() {
   const native = Platform.OS === 'android' ? NativeModules.PhoneMedia : null;
   return new PhoneMediaSession({
-    native, fetch: (...args) => fetch(...args), development: __DEV__,
+    native, fetch: (...args) => fetch(...args), development: LOCAL_TEST_NETWORK,
     subscribe: handler => {
       const sub = new NativeEventEmitter(native).addListener('PhoneMediaEvent', handler);
       return () => sub.remove();
@@ -330,7 +331,7 @@ function PhoneProctor() {
     stop('permissions');
     const attempt = generation.current;
     try {
-      const target = normalizeApiBase(value,__DEV__);
+      const target = normalizeApiBase(value,LOCAL_TEST_NETWORK);
       if (Platform.OS === 'android') {
         // Camera (required) and, on Android 13+, notifications for the "Live video is on" notice (optional).
         const permissions = pairingPermissions(Platform.Version);
@@ -383,7 +384,7 @@ function PhoneProctor() {
   function applyPairingUri(text) {
     if (__DEV__ && String(text).startsWith(SELF_TEST_LINK)) { openSelfTest(text); return; }
     if (['connected','connecting','permissions','consent'].includes(currentState.current)) return;
-    const parsed = parsePairingUri(text, {development: __DEV__});
+    const parsed = parsePairingUri(text, {development: LOCAL_TEST_NETWORK});
     setScanning(false); setTab('pair');
     if (!parsed.ok) { setError(parsed.error); return; }
     setError(''); setPrefill({...parsed, key: Date.now()});

@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react';
+import {LOCAL_TEST_NETWORK} from '../config/localNetwork';
 import {KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {NOTICES_UNAVAILABLE} from '../services/Consent';
 import {Archive, Camera, Check, Compass, Hash, KeyRound, Keyboard, LogOut, Mic, QrCode, Server, ShieldCheck, Video} from 'lucide-react-native';
@@ -65,7 +66,7 @@ export default function PairScreen({onConnect, state, error, onCancel, onScan, p
   useEffect(() => {
     if (entry === 'choose') { setNotices({status: 'idle'}); return undefined; }
     let origin;
-    try { origin = normalizeApiBase(address, __DEV__); } catch (_) { setNotices({status: 'idle'}); return undefined; }
+    try { origin = normalizeApiBase(address, LOCAL_TEST_NETWORK); } catch (_) { setNotices({status: 'idle'}); return undefined; }
     let cancelled = false;
     setConsent(false);
     setNotices({status: 'loading', origin});
