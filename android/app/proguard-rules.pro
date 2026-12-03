@@ -26,3 +26,13 @@
 # Readable crash stack traces without original file names.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ML Kit barcode scanning (react-native-camera-kit's QR analyzer). Its internal protobuf-lite
+# messages are read by reflection; R8 stripped fields and the release build crashed on the first
+# camera frame (NullPointerException in mlkit_vision_common zzmj.<init>). Keep ML Kit intact.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode_bundled.** { *; }
+-keep class com.google.android.gms.internal.mlkit_common.** { *; }
+-dontwarn com.google.mlkit.**
