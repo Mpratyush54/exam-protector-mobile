@@ -1,0 +1,87 @@
+diff --git a/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml b/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml
+index e99731b..02ec240 100644
+--- a/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml
++++ b/node_modules/react-native-camera-kit/android/src/main/AndroidManifest.xml
+@@ -1,5 +1,4 @@
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-          package="com.rncamerakit">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ 
+     <uses-permission android:name="android.permission.CAMERA" />
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+diff --git a/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt b/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
+index bf8d9e7..53e6fce 100644
+--- a/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
++++ b/node_modules/react-native-camera-kit/android/src/main/java/com/rncamerakit/CKCamera.kt
+@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
+ import android.graphics.Color
+ import android.hardware.SensorManager
+ import android.media.AudioManager
+-import android.media.MediaActionSound
+ import android.net.Uri
+ import android.util.DisplayMetrics
+ import android.util.Log
+@@ -93,8 +92,8 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     private var cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+     private var cameraProvider: ProcessCameraProvider? = null
+     private var outputPath: String? = null
+-    private var shutterAnimationDuration: Int = 50
+-    private var shutterPhotoSound: Boolean = true
++    private var shutterAnimationDuration: Int = 0
++    private var shutterPhotoSound: Boolean = false
+     private var effectLayer = View(context)
+ 
+     // Camera Props
+@@ -477,17 +476,7 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     }
+ 
+     private fun flashViewFinder() {
+-        if (shutterAnimationDuration == 0) return
+-
+-        effectLayer
+-                .animate()
+-                .alpha(1F)
+-                .setDuration(shutterAnimationDuration.toLong())
+-                .setListener(object : AnimatorListenerAdapter() {
+-                    override fun onAnimationEnd(animation: Animator) {
+-                        effectLayer.animate().alpha(0F).duration = shutterAnimationDuration.toLong()
+-                    }
+-                }).start()
++        // Phone Proctor: never flash the viewfinder on capture.
+     }
+ 
+     fun setShutterAnimationDuration(duration: Int) {
+@@ -495,10 +484,17 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+     }
+ 
+     fun setShutterPhotoSound(enabled: Boolean) {
+-        shutterPhotoSound = enabled;
++        // Phone Proctor: evidence snapshots are always silent; the prop is ignored.
++        shutterPhotoSound = false
+     }
+ 
+     fun capture(options: Map<String, Any>, promise: Promise) {
++        // Phone Proctor: settle the promise instead of hanging forever when the
++        // camera use case is not bound yet (or was unbound).
++        if (imageCapture == null) {
++            promise.reject("E_CAMERA_UNAVAILABLE", "Camera is not ready")
++            return
++        }
+         // Create the output file option to store the captured image in MediaStore
+         val outputPath: String = when {
+             outputPath != null -> outputPath!!
+@@ -516,12 +512,8 @@ class CKCamera(context: ThemedReactContext) : FrameLayout(context), LifecycleObs
+ 
+         flashViewFinder()
+ 
+-        if (shutterPhotoSound) {
+-            val audio = getActivity().getSystemService(Context.AUDIO_SERVICE) as AudioManager
+-            if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+-                MediaActionSound().play(MediaActionSound.SHUTTER_CLICK)
+-            }
+-        }
++        // Phone Proctor: evidence snapshots are captured silently (no shutter
++        // click). Students are told this in the in-app consent text.
+ 
+         // Setup image capture listener which is triggered after photo has been taken
+         imageCapture?.takePicture(

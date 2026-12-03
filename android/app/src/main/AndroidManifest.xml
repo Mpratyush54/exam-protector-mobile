@@ -1,0 +1,66 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Live video (PhoneMedia): a camera-type foreground service runs only while
+         live video is published from the foreground app during an exam. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Android 13+: asked at pairing so the ongoing "Live video is on" notice is visible (#10).
+         Optional: live video works without it. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- No microphone foreground-service type: the phone never captures audio (published consent
+         notice), so FOREGROUND_SERVICE_MICROPHONE and RECORD_AUDIO stay out of the manifest. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
+    <!-- LiveKit declares audio permissions; this app never publishes or records audio. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application
+      android:name=".MainApplication"
+      android:label="@string/app_name"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:allowBackup="false"
+      android:usesCleartextTraffic="false"
+      android:supportsRtl="true"
+      android:theme="@style/AppTheme">
+      <!-- No split screen or pop-up window: other apps must not be usable next to the
+           camera while sharing (#12). Where the system still allows it (large screens,
+           freeform windows), the app ends sharing when it enters multi-window mode. -->
+      <activity
+        android:name=".MainActivity"
+        android:label="@string/app_name"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+        android:launchMode="singleTask"
+        android:resizeableActivity="false"
+        android:windowSoftInputMode="adjustResize"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+        <!-- Pairing QR codes from the staff console: phoneproctor://pair?v=1&o=...&s=...&c=...
+             The app only pre-fills the pairing form; the student still consents and pairs. -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="phoneproctor" android:host="pair" />
+        </intent-filter>
+      </activity>
+      <service
+        android:name=".media.PhoneMediaService"
+        android:exported="false"
+        android:foregroundServiceType="camera" />
+      <!-- LiveKit's screen sharing service: this app never shares its screen. -->
+      <service android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService" tools:node="remove" />
+    </application>
+</manifest>
