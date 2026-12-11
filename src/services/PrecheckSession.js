@@ -390,7 +390,8 @@ export class PrecheckSession {
    * window stays open there, as before the route existed. Never throws.
    */
   async cancel(name, context = null) {
-    const target = context || (this.credential ? {apiBase: this.apiBase, credential: this.credential} : null);
+    // Without a context only while watching: after stop() the pairing's own open step was already cancelled.
+    const target = context || (this.credential && this.timer !== null ? {apiBase: this.apiBase, credential: this.credential} : null);
     if (this.open?.name === name && (!context || this.open.credential === context.credential)) this.open = null;
     if (!PHONE_STEPS.includes(name) || !target?.credential || !target.apiBase) return {ok: false};
     let result;

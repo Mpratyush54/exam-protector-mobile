@@ -33,6 +33,8 @@ const SNAPSHOT_CAMERA = 'back';
 const PAIR_PHONE_DELAY_MS = 3000;
 /** A failed pair_phone is retried once per live connection, after this long. */
 const PAIR_PHONE_RETRY_MS = 15000;
+/** Unpairing waits at most this long for a check left open to be cancelled first (the credential dies with the unpair). */
+const CANCEL_BEFORE_UNPAIR_MS = 2000;
 const WindowStateModule = Platform.OS === 'android' ? NativeModules.WindowState : null;
 const inMultiWindow = () => (WindowStateModule?.isInMultiWindowMode ? WindowStateModule.isInMultiWindowMode().then(Boolean).catch(() => false) : Promise.resolve(false));
 
@@ -145,7 +147,8 @@ function PhoneProctor() {
     credentialRef.current = null;
     pairingController.current?.abort();
     PhoneSession.stop();
-    precheckRef.current.stop();
+    // A check left open is cancelled on the server with this credential before it is unpaired.
+    const leaving = precheckRef.current.stop();
     leaveRef.current?.reset();
     checkOpenRef.current = false;
     consentRef.current = null;
@@ -154,7 +157,10 @@ function PhoneProctor() {
     sensorsRef.current.reset();
     // Best effort (2 s timeout): tell the server this phone stopped sharing
     // before the credential is forgotten. Older servers answer 404.
-    if (credential) unpairPhone(apiBaseRef.current, credential);
+    if (credential) {
+      const apiBase = apiBaseRef.current;
+      Promise.race([leaving, new Promise(resolve => setTimeout(resolve, CANCEL_BEFORE_UNPAIR_MS))]).finally(() => unpairPhone(apiBase, credential));
+    }
     if (mounted.current) { setState(next); setError(reason); setSnapshot(INITIAL_SNAPSHOT); setOpenCheck(null); setPermissionNotice(''); setConsentIssue(null); }
   }
   // Paired, but nothing may be captured until consent is recorded (#123): stop the
@@ -314,10 +320,17 @@ function PhoneProctor() {
     if (failed && pairRetriedOn.current === liveConnections) return undefined;
     const id = setTimeout(() => {
       if (failed) pairRetriedOn.current = liveConnections;
-      precheckRef.current.pairPhone().then(result => { if (__DEV__ && !result.ok) console.warn(`pair_phone: ${result.message}`); });
+      // Logged in release builds too (logcat), without the credential: only the outcome and the server's words.
+      precheckRef.current.pairPhone().then(result => { if (!result.ok) console.warn(`pair_phone ${result.action || ''} failed: ${result.message || 'unknown'}`); });
     }, failed ? PAIR_PHONE_RETRY_MS : PAIR_PHONE_DELAY_MS);
     return () => clearTimeout(id);
   }, [liveReady, liveConnections, pairStep?.state, pairStep?.attempt]);
+  // From a video check waiting for live video: try again now instead of after the back-off.
+  const retryVideo = useCallback(() => {
+    if (!checkOpenRef.current || !credentialRef.current) return;
+    mediaRef.current.retryNow();
+    mediaRef.current.ensure({apiBase: apiBaseRef.current, credential: credentialRef.current, eager: true});
+  }, []);
   const closePrecheck = useCallback(() => {
     checkOpenRef.current = false;
     setOpenCheck(null);
@@ -363,7 +376,13 @@ function PhoneProctor() {
       if(await inMultiWindow()){stop('disconnected',LEFT_SPLIT_SCREEN);return;}
       if(attempt!==generation.current)return;
       setState('connected');
-    } catch (e) { if (attempt === generation.current) stop('failed', pairingFailure(e)); }
+    } catch (e) {
+      if (attempt !== generation.current) return;
+      const reason = pairingFailure(e);
+      // Logged in release builds too (logcat): the kind of failure and the message shown, never the code or credential.
+      console.warn(`pairing failed (${e?.name || 'Error'}): ${reason}`);
+      stop('failed', reason);
+    }
   }
   onConsentRefusedRef.current = onConsentRefused;
   const connection = snapshot.connection || 'connected';
@@ -479,7 +498,7 @@ function PhoneProctor() {
     {!scanning && !openCheck && <TabBar tabs={tabs} active={tab} onChange={setTab}/>}
     {openCheck && active && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background}]}>
       <PrecheckScreen stepName={openCheck} step={checks.steps.find(x => x.step === openCheck) || null} notice={exam === 'in_progress' ? '' : checks.notices?.[openCheck] || ''}
-        media={media} precheck={precheckRef.current} onClose={closePrecheck} insets={insets}/>
+        media={media} precheck={precheckRef.current} onClose={closePrecheck} onRetryVideo={retryVideo} insets={insets}/>
     </View>}
     {__DEV__ && selfTest && <View style={[StyleSheet.absoluteFill, {backgroundColor: t.background, paddingTop: insets.top}]}><MediaSelfTest key={selfTest.key} initialUrl={selfTest.url} initialToken={selfTest.token} onClose={() => setSelfTest(null)}/></View>}
     {scanning && <View style={StyleSheet.absoluteFill}><ScannerScreen onResult={parsed => { setScanning(false); setTab('pair'); setError(''); setPrefill({...parsed, key: Date.now()}); }} onCancel={() => setScanning(false)} onManual={() => { setScanning(false); setTab('pair'); setManualRequest(Date.now()); }}/></View>}
