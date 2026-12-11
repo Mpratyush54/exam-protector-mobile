@@ -120,7 +120,8 @@ test('App registers one Back handler at mount, so the check and scanner screens 
   assert.match(app, /else if \(action\.confirm && !dialogOpen\.current\) \(action\.confirm === 'stop' \? confirmStop : confirmUnpair\)\(\);/);
   assert.match(app, /return action\.handled;/);
   // The check and scanner screens keep their own handlers.
-  assert.match(read('src/screens/PrecheckScreen.js'), /BackHandler\.addEventListener\('hardwareBackPress', \(\) => \{ if \(phase !== 'sending'\) onClose\(\); return true; \}\)/);
+  // (leave() cancels a step in progress on the server, then closes.)
+  assert.match(read('src/screens/PrecheckScreen.js'), /BackHandler\.addEventListener\('hardwareBackPress', \(\) => \{ if \(phase !== 'sending'\) leave\(\); return true; \}\)/);
   assert.match(read('src/screens/ScannerScreen.js'), /BackHandler\.addEventListener\('hardwareBackPress', \(\) => \{ onCancel\(\); return true; \}\)/);
 });
 

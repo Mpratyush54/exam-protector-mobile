@@ -15,9 +15,11 @@ import kotlin.math.sqrt
 /**
  * Rough on-device turn estimate for the room-scan guidance ring: the gyroscope
  * rate projected on gravity (rotation about the vertical axis, whatever way the
- * phone is held), integrated while a room scan runs. Guidance only, never
- * evidence: nothing is sent, and the server/worker judges coverage from video.
- *   start() -> {available}, read() -> {available, coverage (0-360 degrees)}, stop()
+ * phone is held), integrated while a room scan runs. Guidance for the student
+ * (progress ring, "slow down"); its total is sent with the room scan's
+ * `complete` as a hint in `notes` (gyro_deg), while the server/worker judges
+ * coverage from the video.
+ *   start() -> {available}, read() -> {available, coverage (0-360 degrees), yaw (signed degrees since start)}, stop()
  */
 class RoomScanMotionModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context), SensorEventListener {
   private val sensors = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -49,6 +51,7 @@ class RoomScanMotionModule(context: ReactApplicationContext) : ReactContextBaseJ
     promise.resolve(Arguments.createMap().apply {
       putBoolean("available", listening)
       putDouble("coverage", Math.toDegrees(maxYaw - minYaw).coerceIn(0.0, 360.0))
+      putDouble("yaw", Math.toDegrees(yaw))
     })
   }
 

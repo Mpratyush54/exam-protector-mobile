@@ -44,7 +44,11 @@ export const TOKEN_TIMEOUT_MS = 10000;
 
 // stalled: the native camera watchdog saw no frames for over 3 s (CAMERA_STALLED)
 // and is trying to rebind; cleared when frames return or the session restarts.
-export const MEDIA_OFF = Object.freeze({mode: 'off', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false});
+// published: the back camera track (phone-back) is published in this session
+// (native trackPublished; false again on trackUnpublished). liveSince: when
+// live video last reached 'connected' (phone clock, ms; 0 while not connected),
+// so a check can wait until the server has seen the track (PrecheckSession).
+export const MEDIA_OFF = Object.freeze({mode: 'off', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false, published: false, liveSince: 0});
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '10.0.2.2'];
 
@@ -184,7 +188,7 @@ export class PhoneMediaSession {
 
   async _begin() {
     const generation = ++this.generation;
-    this._set({mode: 'requesting', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false});
+    this._set({mode: 'requesting', state: 'idle', cameraMode: null, camera: null, reason: '', stalled: false, published: false, liveSince: 0});
     let result;
     try { result = await this._request(generation); } catch (_) {
       if (generation === this.generation) this._fallback('network');
@@ -228,8 +232,11 @@ export class PhoneMediaSession {
         if (event.state === 'disconnected' || event.state === 'error') this._fallback(event.reason || 'disconnected');
         // A state change means the native session (re)started its camera.
         else {
-          this._watchHealthy(event.state === 'connected', generation);
-          this._set({state: event.state, stalled: false});
+          const connected = event.state === 'connected';
+          this._watchHealthy(connected, generation);
+          // The native engine publishes the back camera track before it reports 'connected'.
+          const liveSince = connected ? (this.status.state === 'connected' && this.status.liveSince ? this.status.liveSince : this.now()) : 0;
+          this._set({state: event.state, stalled: false, liveSince, ...(connected ? {published: true} : {})});
         }
         break;
       case 'cameraRecovered':
@@ -239,7 +246,10 @@ export class PhoneMediaSession {
         this._set({cameraMode: event.mode, camera: this.status.camera || 'back'});
         break;
       case 'trackPublished':
-        if (event.name === 'phone-back' && !this.status.camera) this._set({camera: 'back'});
+        if (event.name === 'phone-back') this._set({published: true, ...(this.status.camera ? {} : {camera: 'back'})});
+        break;
+      case 'trackUnpublished':
+        this._set({published: false, liveSince: 0});
         break;
       case 'glance':
         this._set({camera: event.camera === 'front' ? 'front' : 'back'});
@@ -335,7 +345,19 @@ export class PhoneMediaSession {
     const backoff = retryDelay(this.failures);
     this.eagerRetryAt = this.fallbackAt + backoff;
     this.retryAt = this.fallbackAt + (networkReason(reason) ? backoff : LIVE_RETRY_MS);
-    this._set({mode: 'fallback', state: 'idle', cameraMode: null, camera: null, reason: String(reason), stalled: false});
+    this._set({mode: 'fallback', state: 'idle', cameraMode: null, camera: null, reason: String(reason), stalled: false, published: false, liveSince: 0});
+  }
+
+  /**
+   * The student asked to try live video again now (a check is waiting for it):
+   * the next ensure() starts at once instead of after the back-off. A consent
+   * refusal keeps waiting for the consent.
+   */
+  retryNow() {
+    if (this.status.mode !== 'fallback' || this.eagerRetryAt === Number.POSITIVE_INFINITY) return false;
+    this.eagerRetryAt = 0;
+    this.retryAt = 0;
+    return true;
   }
 
   /** Stop live video (pause, end, revocation, leaving the app, stop sharing). */

@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Check guidance (CheckVoice): a short buzz with each spoken prompt, for the ear check
+         and room scan when the student cannot see the screen. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Live video (PhoneMedia): a camera-type foreground service runs only while
          live video is published from the foreground app during an exam. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -22,6 +25,13 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <!-- Android 11+ package visibility: the text-to-speech engine for the spoken check prompts. -->
+    <queries>
+      <intent>
+        <action android:name="android.intent.action.TTS_SERVICE" />
+      </intent>
+    </queries>
 
     <application
       android:name=".MainApplication"

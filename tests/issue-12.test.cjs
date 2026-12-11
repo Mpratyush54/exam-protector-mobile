@@ -208,11 +208,11 @@ test('video checks cannot start without connected live video; placement can (sna
   const live = {mode: 'live', state: 'connected', stalled: false};
   for (const name of ['room_scan', 'desk_sweep', 'ear_check']) {
     assert.equal(P.startBlocker(name, live), '', name);
-    assert.match(P.startBlocker(name, {mode: 'requesting', state: 'idle'}), /Starting live video/);
-    assert.match(P.startBlocker(name, {mode: 'live', state: 'connecting'}), /Starting live video/);
-    assert.match(P.startBlocker(name, {mode: 'fallback', state: 'idle', reason: 'not_allowed'}), /needs live video/);
-    assert.match(P.startBlocker(name, {mode: 'off', state: 'idle'}), /needs live video/);
-    assert.match(P.startBlocker(name, null), /needs live video/);
+    assert.match(P.startBlocker(name, {mode: 'requesting', state: 'idle'}), /Asking the exam server for live video/);
+    assert.match(P.startBlocker(name, {mode: 'live', state: 'connecting'}), /Connecting live video/);
+    assert.match(P.startBlocker(name, {mode: 'fallback', state: 'idle', reason: 'not_allowed'}), /not accepting live video.*starts once live video is on/);
+    assert.match(P.startBlocker(name, {mode: 'off', state: 'idle'}), /Starting live video/);
+    assert.match(P.startBlocker(name, null), /Starting live video/);
   }
   assert.equal(P.startBlocker('placement', {mode: 'fallback', state: 'idle'}), '');
   same(P.VIDEO_STEPS, ['room_scan', 'desk_sweep', 'ear_check']);
@@ -368,4 +368,27 @@ test("the server's instructions are the main instruction; the app's line never c
   const help = fs.readFileSync(require.resolve('../src/screens/HelpScreen.js'), 'utf8');
   assert.doesNotMatch(help, /your lap\b|your keyboard and your laptop screen/i);
   assert.match(help, /split screen/i, 'Help says split screen ends sharing');
+});
+
+test('live video issues are named: not configured, permission, network, camera, connecting, settling', () => {
+  const now = 1_000_000;
+  const issue = media => P.liveVideoIssue(media, now);
+  assert.equal(issue({mode: 'fallback', reason: 'not_configured'}).kind, 'not_configured');
+  assert.match(issue({mode: 'fallback', reason: 'not_configured'}).message, /not set up on the exam server/);
+  assert.equal(issue({mode: 'fallback', reason: 'NO_CAMERA_PERMISSION'}).kind, 'permission');
+  assert.match(issue({mode: 'fallback', reason: 'NO_CAMERA_PERMISSION'}).message, /Android Settings/);
+  for (const reason of ['network', 'disconnected', 'http_502', 'CONNECT_FAILED']) assert.equal(issue({mode: 'fallback', reason}).kind, 'network', reason);
+  for (const reason of ['CAMERA_UNAVAILABLE', 'CAMERA_STALLED', 'start_failed']) assert.equal(issue({mode: 'fallback', reason}).kind, 'camera', reason);
+  assert.equal(issue({mode: 'fallback', reason: 'consent_required'}).retrying, false);
+  assert.equal(issue({mode: 'live', state: 'connecting'}).kind, 'starting');
+  assert.equal(issue({mode: 'live', state: 'reconnecting'}).kind, 'network');
+  assert.equal(issue({mode: 'fallback', reason: 'http_418'}).kind, 'server');
+  assert.match(issue({mode: 'fallback', reason: 'http_418'}).message, /http_418/);
+  // Connected: the check waits VIDEO_SETTLE_MS for the server to see the published track.
+  const live = {mode: 'live', state: 'connected', stalled: false, published: true, liveSince: now - 1000};
+  assert.equal(issue(live).kind, 'settling');
+  assert.match(P.startBlocker('room_scan', live, now), /Getting the check ready/);
+  assert.equal(P.startBlocker('room_scan', {...live, liveSince: now - P.VIDEO_SETTLE_MS}, now), '');
+  assert.equal(P.liveVideoReady({...live, published: false}), false, 'a camera track taken down is not live video');
+  assert.equal(P.VIDEO_HELP_AFTER_MS, 20000);
 });

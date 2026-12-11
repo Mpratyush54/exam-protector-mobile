@@ -52,3 +52,6 @@ artifacts/
 # Archived Expo native project and IDE settings (kept locally, not tracked)
 android.expo.backup/
 .idea/
+
+# Locally built APKs and build logs (not committed)
+build-out/

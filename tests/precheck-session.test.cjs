@@ -184,3 +184,111 @@ test('network failure on an action returns a message without changing state', as
   assert.match(result.message, /Could not reach the exam server/);
   assert.equal(t.session.step('room_scan').state, 'pending');
 });
+
+// ---------------------------------------------------------------- cancel (abandoned windows)
+
+function cancelServer(initial = 'pending', {cancelStatus = 200} = {}) {
+  let server = step('room_scan', initial);
+  const t = setup((url, init) => {
+    if (url.endsWith('/room_scan/start')) { server = {...server, state: 'in_progress'}; return reply(200, {step: 'room_scan', state: 'in_progress', started_at: 1}); }
+    if (url.endsWith('/room_scan/cancel')) {
+      if (cancelStatus !== 200) return reply(cancelStatus, {error: 'Not found'});
+      if (server.state === 'in_progress') server = {...server, state: 'pending'};
+      return reply(200, {step: 'room_scan', state: server.state, attempt: server.attempt});
+    }
+    if (url.endsWith('/room_scan/complete')) { server = {...server, state: 'submitted'}; return reply(200, {step: 'room_scan', state: 'submitted'}); }
+    return list([server]);
+  });
+  return {t, get server() { return server; }};
+}
+const posts = (t, kind) => t.calls.filter(c => c.url.endsWith(`/${kind}`));
+
+test('cancel posts {} with the phone credential and the step goes back to pending', async () => {
+  const s = cancelServer();
+  s.t.session.watch({apiBase: 'https://exams.example', credential});
+  await s.t.tick();
+  await s.t.session.start('room_scan');
+  const result = await s.t.session.cancel('room_scan');
+  assert.equal(result.ok, true);
+  assert.equal(result.state, 'pending');
+  const [call] = posts(s.t, 'cancel');
+  assert.equal(call.url, `https://exams.example/api/v1/sessions/${SESSION}/checks/room_scan/cancel`);
+  assert.equal(call.init.method, 'POST');
+  assert.equal(call.init.body, '{}');
+  assert.equal(call.init.headers.authorization, 'Bearer private');
+  assert.equal(call.init.headers['x-device-credential-id'], 'device');
+  assert.equal(s.t.session.step('room_scan').state, 'pending');
+  assert.equal(s.t.session.open, null);
+});
+
+test('a 404 on cancel (older server) is tolerated: today’s behaviour, no error', async () => {
+  const s = cancelServer('pending', {cancelStatus: 404});
+  s.t.session.watch({apiBase: 'https://exams.example', credential});
+  await s.t.tick();
+  await s.t.session.start('room_scan');
+  const result = await s.t.session.cancel('room_scan');
+  same(result, {ok: true, unsupported: true});
+  assert.equal(s.t.session.open, null);
+});
+
+test('start on a step left in progress cancels it first, so the new try gets a fresh window', async () => {
+  const s = cancelServer('in_progress');
+  s.t.session.watch({apiBase: 'https://exams.example', credential});
+  await s.t.tick();
+  const started = await s.t.session.start('room_scan');
+  assert.equal(started.ok, true);
+  const order = s.t.calls.map(c => c.url.split('/').pop()).filter(x => x === 'cancel' || x === 'start');
+  same(order, ['cancel', 'start']);
+});
+
+test('start on a pending step does not cancel; a finished step is not cancelled again', async () => {
+  const s = cancelServer();
+  s.t.session.watch({apiBase: 'https://exams.example', credential});
+  await s.t.tick();
+  await s.t.session.start('room_scan');
+  await s.t.session.complete('room_scan', {notes: '{"gyro_deg":342}'});
+  assert.equal(posts(s.t, 'cancel').length, 0);
+  assert.equal(s.t.session.open, null);
+  same(await s.t.session.abandon(), {ok: true, none: true});
+  assert.equal(posts(s.t, 'cancel').length, 0);
+});
+
+test('stop() (unpaired, left the app) cancels the open step with the old credential before forgetting it', async () => {
+  const s = cancelServer();
+  s.t.session.watch({apiBase: 'https://exams.example', credential});
+  await s.t.tick();
+  await s.t.session.start('room_scan');
+  const done = s.t.session.stop();
+  assert.equal(s.t.session.status.supported, null, 'the list is cleared at once');
+  const result = await done;
+  assert.equal(result.ok, true);
+  const [call] = posts(s.t, 'cancel');
+  assert.equal(call.init.headers.authorization, 'Bearer private');
+  assert.equal(s.server.state, 'pending');
+});
+
+test('a network failure on cancel resolves (never throws) and forgets the open step', async () => {
+  const t = setup(url => { if (url.endsWith('/cancel')) throw new TypeError('Network request failed'); if (url.endsWith('/start')) return reply(200, {step: 'desk_sweep', state: 'in_progress'}); return list([step('desk_sweep')]); });
+  t.session.watch({apiBase: 'https://exams.example', credential});
+  await t.tick();
+  await t.session.start('desk_sweep');
+  const result = await t.session.abandon();
+  assert.equal(result.ok, false);
+  assert.equal(t.session.open, null);
+});
+
+test('403 WRONG_DEVICE says which device, 401 says unpaired, other 403 shows the server reason', async () => {
+  let answer = reply(403, {code: 'WRONG_DEVICE', error: 'This step is done on your laptop.'});
+  const t = setup(url => (url.endsWith('/start') ? answer : list([step('room_scan')])));
+  t.session.watch({apiBase: 'https://exams.example', credential});
+  await t.tick();
+  let result = await t.session.start('room_scan');
+  assert.match(result.message, /done on your laptop\. It cannot be done on this phone/);
+  assert.doesNotMatch(result.message, /no longer paired/);
+  answer = reply(401, {code: 'AUTH_DENIED', error: 'invalid phone credential'});
+  result = await t.session.start('room_scan');
+  assert.match(result.message, /no longer paired/);
+  answer = reply(403, {code: 'FORBIDDEN', error: 'Checks are closed for this exam.'});
+  result = await t.session.start('room_scan');
+  assert.equal(result.message, 'Checks are closed for this exam.');
+});

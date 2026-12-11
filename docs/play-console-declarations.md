@@ -24,7 +24,7 @@ Text to paste into Play Console (App content). Keep it in step with `android/app
 
 ## Data safety (camera)
 
-Camera images and live video are collected only during a paired exam session, sent encrypted in transit to the exam organisation's server, used for exam invigilation only, and not shared with third parties. No audio is collected. Motion-sensor readings used to guide the room scan stay on the phone.
+Camera images and live video are collected only during a paired exam session, sent encrypted in transit to the exam organisation's server, used for exam invigilation only, and not shared with third parties. No audio is collected. Motion-sensor readings used to guide the room scan stay on the phone; only the room scan's total turn estimate (degrees), its duration, the fastest turn rate and how often the student was asked to slow down are sent with the room scan, as a hint next to its video. The spoken check prompts use the phone's own text-to-speech engine and play on the phone only.
 
 ## Sensors (phone lockdown mode)
 

@@ -1,29 +1,33 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, BackHandler, NativeModules, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {ActivityIndicator, AppState, BackHandler, NativeModules, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Svg, {Circle, Rect, Path, Text as SvgText} from 'react-native-svg';
 import {BatteryCharging, MonitorSmartphone, Ruler, Smartphone, ArrowUpFromLine, X} from 'lucide-react-native';
 import RNFS from 'react-native-fs';
 import LivePreview from '../components/LivePreview';
 import CameraStream from '../components/CameraView';
 import {Button, Chip, Notice, Row} from '../components/ui';
-import {STEP_TITLES, VIDEO_STEPS, attemptsLeft, canStart, checkGuidance, liveVideoReady, startBlocker, stepChip, stepMessage} from '../services/PrecheckSession';
+import {STEP_TITLES, VIDEO_HELP_AFTER_MS, VIDEO_STEPS, attemptsLeft, canStart, checkGuidance, liveVideoIssue, liveVideoReady, startBlocker, stepChip, stepMessage} from '../services/PrecheckSession';
+import {CheckCoach} from '../services/CheckGuide';
+import {createVoice} from '../services/Voice';
 import {radii, spacing, touch, type, useTheme} from '../theme';
 
 // One full-screen guided pre-exam check. The server owns the state and the
-// verdict; this screen tells the server when the student starts and finishes,
-// shows what the camera sees, and (placement) sends one still. The turn
-// estimate on the room scan is on-device guidance only, never evidence.
-// The instruction text is the server's (checkGuidance); GUIDES only sets timing.
+// verdict; this screen tells the server when the student starts, finishes or
+// leaves the step (cancel), shows what the camera sees, and (placement) sends
+// one still. The video checks are guided by voice, beeps and vibration as well
+// as text (CheckGuide), since the student cannot always see the screen; the ear
+// check finishes on its own. The room scan's gyroscope turn estimate guides the
+// student and is sent as a hint in `notes`; the server judges the video.
+// The instruction text is the server's (checkGuidance).
 
 export const GUIDES = {
-  room_scan: {minSeconds: 20, targetSeconds: 25, ring: true},
-  desk_sweep: {minSeconds: 10, targetSeconds: 15, ring: true},
-  ear_check: {
-    prompts: ['Turn your head to the left and hold.', 'Now turn your head to the right and hold.'],
-    promptSeconds: 4,
-  },
+  room_scan: {targetSeconds: 25, ring: true},
+  desk_sweep: {targetSeconds: 15, ring: true},
+  ear_check: {},
   placement: {},
 };
+let sharedVoice = null;
+const defaultVoice = () => sharedVoice || (sharedVoice = createVoice(NativeModules.CheckVoice || null));
 
 const PLACEMENT_TIPS = [
   {icon: Ruler, title: 'About 1 to 1.5 m away'},
@@ -108,7 +112,7 @@ export function PlacementOutline() {
   </Svg>;
 }
 
-export default function PrecheckScreen({stepName, step, notice, media, precheck, onClose, insets = {}}) {
+export default function PrecheckScreen({stepName, step, notice, media, precheck, onClose, onRetryVideo, insets = {}, voice = defaultVoice()}) {
   const t = useTheme();
   const {width, height} = useWindowDimensions();
   const landscape = width > height;
@@ -116,12 +120,34 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   const text = checkGuidance(stepName, step);
   const [phase, setPhase] = useState('idle'); // idle | starting | running | sending
   const [error, setError] = useState('');
-  const [elapsed, setElapsed] = useState(0);
-  const [coverage, setCoverage] = useState(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [coach, setCoach] = useState(null); // CheckCoach state while a video check runs
   const [waitedForVideo, setWaitedForVideo] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [videoWaitFrom, setVideoWaitFrom] = useState(Date.now());
+  const [audio, setAudio] = useState(null); // {tts, quiet} once the speech engine answered
   const cameraRef = useRef(null);
+  const coachRef = useRef(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // The phase as of the latest change (state updates are batched; leave/cancel must see it at once).
+  const phaseRef = useRef(phase);
+  const go = next => { phaseRef.current = next; setPhase(next); };
+  // Bumped by every Start and every cancel: a start answered after the student left is cancelled.
+  const runRef = useRef(0);
+  const videoStep = VIDEO_STEPS.includes(stepName);
+
+  // Leaving the screen in the middle of a step (unmount: Back, the exam started,
+  // unpaired) cancels it on the server, so a retry gets a fresh evidence window.
+  useEffect(() => () => {
+    mounted.current = false;
+    voice.stop();
+    if (phaseRef.current === 'running') precheck.cancel(stepName);
+  }, [precheck, stepName, voice]);
+  // Warm up the speech engine for the video checks (it takes a moment to start).
+  useEffect(() => {
+    if (!videoStep) return;
+    voice.prepare().then(r => { if (mounted.current) setAudio(r); });
+  }, [videoStep, voice]);
 
   const live = media?.mode === 'live';
   const liveConnected = liveVideoReady(media);
@@ -130,29 +156,70 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   // placement may fall back to a snapshot photo after a short wait.
   useEffect(() => { const id = setTimeout(() => setWaitedForVideo(true), 10000); return () => clearTimeout(id); }, []);
   const videoSettled = !mediaStarting || waitedForVideo;
-  const blocker = startBlocker(stepName, media);
-  const videoStep = VIDEO_STEPS.includes(stepName);
-
-  // Android back: leave the check (it stays in progress on the server and can be restarted).
+  const issue = videoStep ? liveVideoIssue(media, now) : {kind: ''};
+  const blocker = startBlocker(stepName, media, now);
+  // While a video check waits for live video: tick, so the settle time and the help offer appear on time.
+  const waiting = videoStep && phase === 'idle' && !!issue.kind;
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (phase !== 'sending') onClose(); return true; });
+    if (!waiting) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [waiting]);
+  useEffect(() => { if (!waiting) setVideoWaitFrom(Date.now()); }, [waiting]);
+  const offerHelp = waiting && issue.kind !== 'settling' && now - videoWaitFrom >= VIDEO_HELP_AFTER_MS;
+  const retryVideo = () => { setVideoWaitFrom(Date.now()); setNow(Date.now()); onRetryVideo?.(); };
+
+  function cancelRunning() {
+    voice.stop();
+    runRef.current++;
+    if (phaseRef.current === 'running') precheck.cancel(stepName);
+    // 'starting': begin() cancels once the start is answered (runRef changed).
+  }
+  const leave = useCallback(() => { cancelRunning(); onClose(); }, [onClose]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Android back: leave the check (a step in progress is cancelled on the server and can be started again).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (phase !== 'sending') leave(); return true; });
     return () => sub.remove();
-  }, [phase, onClose]);
-
-  // Timer and (room scan) turn estimate while running.
+  }, [phase, leave]);
+  // The app went to the background mid-step: its video window has a gap, so the step is cancelled.
   useEffect(() => {
-    if (phase !== 'running') return undefined;
+    const sub = AppState.addEventListener('change', next => {
+      if (next !== 'background' || phaseRef.current !== 'running') return;
+      cancelRunning();
+      go('idle');
+      setError('The check stopped because the app was not on screen. Start it again.');
+    });
+    return () => sub.remove();
+  }, [stepName]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Timer, guidance (voice, beeps, text) and (room scan) the gyroscope turn estimate while running.
+  // One run from Start to the end: a failed send (back to 'running') continues it, it does not restart.
+  const inRun = phase === 'running' || phase === 'sending';
+  useEffect(() => {
+    if (!inRun) return undefined;
     const began = Date.now();
     const motion = stepName === 'room_scan' ? NativeModules.RoomScanMotion : null;
-    let sensor = false;
-    motion?.start?.().then(r => { sensor = !!r?.available; }).catch(() => {});
-    const id = setInterval(() => {
-      if (!mounted.current) return;
-      setElapsed(Math.floor((Date.now() - began) / 1000));
-      if (sensor) motion.read().then(r => { if (mounted.current && r?.available) setCoverage(Number(r.coverage) || 0); }).catch(() => {});
-    }, 500);
+    const coachNow = videoStep ? new CheckCoach(stepName) : null;
+    coachRef.current = coachNow;
+    let sensor = null; // null: starting, false: no gyroscope, true: readings
+    if (motion?.start) motion.start().then(r => { sensor = !!r?.available; }).catch(() => { sensor = false; });
+    else sensor = false;
+    let reading = null;
+    const tick = () => {
+      if (!mounted.current || phaseRef.current === 'sending') return;
+      const ms = Date.now() - began;
+      setElapsedMs(ms);
+      if (!coachNow) return;
+      if (sensor) motion.read().then(r => { reading = r?.available ? {available: true, coverage: Number(r.coverage) || 0, yaw: Number(r.yaw)} : {available: false}; }).catch(() => { reading = {available: false}; });
+      const cues = coachNow.update(ms, sensor === false ? {available: false} : reading);
+      for (const cue of cues) voice.play(cue);
+      setCoach(coachNow.state());
+    };
+    tick();
+    const id = setInterval(tick, 250);
     return () => { clearInterval(id); motion?.stop?.(); };
-  }, [phase, stepName]);
+  }, [inRun, stepName, videoStep, voice]);
 
   const state = step?.state || 'pending';
   const showResult = phase === 'idle' && ['submitted', 'passed', 'needs_review'].includes(state)
@@ -161,41 +228,53 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
 
   async function begin() {
     setError('');
-    setPhase('starting');
+    go('starting');
+    const run = ++runRef.current;
     const result = await precheck.start(stepName);
-    if (!mounted.current) return;
-    if (!result.ok) { setPhase('idle'); setError(result.message); return; }
-    setElapsed(0); setCoverage(null);
-    setPhase('running');
+    // Left (Back, Cancel, background, screen closed) while the start was in flight: close the window it opened.
+    if (!mounted.current || run !== runRef.current) { if (result.ok) precheck.cancel(stepName); return; }
+    if (!result.ok) { go('idle'); setError(result.message); return; }
+    setElapsedMs(0); setCoach(null);
+    go('running');
   }
 
   async function finish() {
     setError('');
-    setPhase('sending');
+    go('sending');
+    voice.stop();
     let stillBase64;
     if (stepName === 'placement') {
       try { stillBase64 = await captureStill({live: liveConnected, camera: cameraRef.current?.getCameraRef()?.current}); } catch (e) {
         if (!mounted.current) return;
-        setPhase('running'); setError(e?.message || 'The photo could not be taken. Try again.'); return;
+        go('running'); setError(e?.message || 'The photo could not be taken. Try again.'); return;
       }
     }
-    const result = await precheck.complete(stepName, {stillBase64});
+    const notes = videoStep && coachRef.current ? coachRef.current.notes({voice: !!audio?.tts}) : undefined;
+    const result = await precheck.complete(stepName, {stillBase64, notes});
     if (!mounted.current) return;
-    if (!result.ok) { setPhase(result.conflict ? 'idle' : 'running'); setError(result.message); return; }
-    setPhase('idle');
+    if (!result.ok) { go(result.conflict ? 'idle' : 'running'); setError(result.message); return; }
+    go('idle');
   }
 
   // ---- what to show
-  const prompts = guide.prompts;
-  const promptIndex = prompts ? Math.min(prompts.length - 1, Math.floor(elapsed / guide.promptSeconds)) : 0;
-  const minSeconds = prompts ? prompts.length * guide.promptSeconds : guide.minSeconds || 0;
+  const elapsed = Math.floor(elapsedMs / 1000);
   // Live video lost during a video check: its window would hold no video, so it cannot be finished.
   const videoLost = videoStep && phase === 'running' && !liveConnected;
-  const canFinish = phase === 'running' && !videoLost && (elapsed >= minSeconds || (coverage !== null && coverage >= 340));
-  const remaining = Math.max(0, minSeconds - elapsed);
+  const canFinish = phase === 'running' && !videoLost && (!videoStep || !!coach?.canFinish);
+  const remaining = coachRef.current && phase === 'running' ? coachRef.current.remainingSeconds() : 0;
+  const coverage = coach?.coverage ?? null;
   const sensorProgress = coverage !== null && coverage > 0;
   const ringProgress = sensorProgress ? coverage / 360 : elapsed / (guide.targetSeconds || 20);
   const ringLabel = sensorProgress ? `${Math.round(coverage)}°` : `${elapsed} s`;
+
+  // The ear check ends on its own: the student is turning their head, not looking at the screen.
+  const autoFinished = useRef(false);
+  useEffect(() => { if (phase === 'starting') autoFinished.current = false; }, [phase]);
+  useEffect(() => {
+    if (stepName !== 'ear_check' || phase !== 'running' || !coach?.ended || !canFinish || autoFinished.current) return;
+    autoFinished.current = true;
+    finish();
+  }, [stepName, phase, coach?.ended, canFinish]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const videoLine = liveConnected ? ['ok', 'Live video on'] : live && media.stalled ? ['warn', 'Camera stopped: restarting…']
     : mediaStarting && (videoStep || !waitedForVideo) ? ['info', 'Starting live video…'] : ['warn', stepName === 'placement' ? 'Live video unavailable: photo only' : 'Live video unavailable'];
@@ -205,12 +284,13 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   // 'Starting live video…' is on the video line; the snapshot camera stays mounted meanwhile.
   const camera = checkCamera(media) === 'live' ? <LivePreview/> : <CameraStream ref={cameraRef} isActive cameraType="back"/>;
 
+  const promptLine = phase === 'running' && coach?.text
+    ? <View style={s.overlayBottom} pointerEvents="none"><View style={[s.prompt, {backgroundColor: coach.fast ? t.status.error.dot : t.scrim}]}>
+      <Text accessibilityLiveRegion="assertive" style={[type.headline, {color: t.onScrim, textAlign: 'center'}]}>{coach.text}</Text>
+    </View></View> : null;
   const overlay = phase === 'running' && guide.ring
-    ? <View style={s.overlayCenter} pointerEvents="none"><ProgressRing progress={ringProgress} label={ringLabel} sublabel={sensorProgress ? 'turned (estimate)' : 'elapsed'}/></View>
-    : phase === 'running' && prompts
-      ? <View style={s.overlayBottom} pointerEvents="none"><View style={[s.prompt, {backgroundColor: t.scrim}]}>
-        <Text accessibilityLiveRegion="assertive" style={[type.headline, {color: t.onScrim, textAlign: 'center'}]}>{`${promptIndex + 1} of ${prompts.length}: ${prompts[promptIndex]}`}</Text>
-      </View></View>
+    ? <><View style={s.overlayCenter} pointerEvents="none"><ProgressRing progress={ringProgress} label={ringLabel} sublabel={sensorProgress ? 'turned (estimate)' : 'elapsed'}/></View>{promptLine}</>
+    : phase === 'running' && videoStep ? promptLine
       : stepName === 'placement' && !showResult ? <PlacementOutline/> : null;
 
   let action;
@@ -226,18 +306,24 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
       {state === 'submitted' && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>You can go back; the result also appears in the list.</Text>}
     </>;
   } else if (phase === 'running' || phase === 'sending') {
-    const label = stepName === 'placement' ? 'Take photo' : canFinish ? 'Done' : videoLost ? 'Waiting for live video' : `Keep going (${remaining} s)`;
+    const label = stepName === 'placement' ? 'Take photo' : canFinish ? 'Done' : videoLost ? 'Waiting for live video'
+      : stepName === 'ear_check' ? 'Follow the spoken prompts…' : remaining > 0 ? `Keep going (${remaining} s)` : 'Keep going';
     action = <>
       <Button style={s.primary} label={label} disabled={stepName !== 'placement' && !canFinish} loading={phase === 'sending'} onPress={finish}
         accessibilityHint={stepName === 'placement' ? 'Takes a photo silently and sends it for checking' : 'Finishes this check and sends it for checking'}/>
-      <Button style={s.secondary} variant="ghost" label="Cancel" disabled={phase === 'sending'} onPress={() => { setPhase('idle'); setError(''); }}/>
+      <Button style={s.secondary} variant="ghost" label="Cancel" disabled={phase === 'sending'} onPress={() => { cancelRunning(); go('idle'); setError(''); }}
+        accessibilityHint="Stops this check; you can start it again"/>
     </>;
   } else {
     action = <>
       <Button style={s.primary} label={state === 'in_progress' ? 'Start again' : 'Start'} disabled={!startable || !!blocker || !videoSettled} loading={phase === 'starting'} onPress={begin}
         accessibilityHint="Tells the exam server this check is starting"/>
       {!startable && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>This check cannot be started from the phone right now.</Text>}
-      {startable && !!blocker && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>{blocker}</Text>}
+      {startable && !!blocker && !offerHelp && <Text accessibilityLiveRegion="polite" style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>{blocker}</Text>}
+      {startable && offerHelp && <>
+        <Notice tone="warn" role="alert">{`${issue.message} Ask your invigilator for help, or try again.`}</Notice>
+        <Button style={s.secondary} variant="secondary" label="Try live video again" onPress={retryVideo} accessibilityHint="Asks the exam server for live video again now"/>
+      </>}
     </>;
   }
 
@@ -245,6 +331,10 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
   const panel = <View style={landscape ? s.panelLandscape : s.panel}><ScrollView style={s.scroll} contentContainerStyle={s.panelContent}>
     <Text accessibilityLiveRegion="polite" style={[type.title, {color: t.text}]}>{text.instruction}</Text>
     {!!text.detail && <Text style={[type.callout, {color: t.muted, marginTop: spacing.sm}]}>{text.detail}</Text>}
+    {videoStep && !showResult && <Text style={[type.footnote, {color: t.muted, marginTop: spacing.sm}]}>{
+      audio && !audio.tts ? 'Spoken prompts are not available on this phone: follow the beeps, the vibration and the text on screen.'
+        : 'The phone speaks each step and beeps, so you can follow it without looking at the screen.'}</Text>}
+    {videoStep && audio?.quiet && !showResult && <Notice tone="info">Turn up the phone’s media volume to hear the spoken prompts.</Notice>}
     {videoLost && <Notice tone="warn" role="alert">Live video stopped, so this check cannot be finished yet. Keep the app open; it reconnects automatically. You can cancel and start again.</Notice>}
     {!!notice && !showResult && <Notice tone="warn" role="alert">{message}</Notice>}
     {stepName === 'placement' && phase === 'idle' && !showResult && <View style={{marginTop: spacing.sm}}>
@@ -256,7 +346,7 @@ export default function PrecheckScreen({stepName, step, notice, media, precheck,
 
   return <View style={[s.root, {backgroundColor: t.background, paddingTop: insets.top || 0, paddingBottom: insets.bottom || 0, paddingLeft: insets.left || 0, paddingRight: insets.right || 0}]}>
     <View style={s.header}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to checks" disabled={phase === 'sending'} onPress={onClose} hitSlop={8} style={s.close}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to checks" disabled={phase === 'sending'} onPress={leave} hitSlop={8} style={s.close}>
         <X size={24} color={t.text}/>
       </Pressable>
       <Text accessibilityRole="header" numberOfLines={1} style={[type.headline, {color: t.text, flex: 1}]}>{STEP_TITLES[stepName] || 'Check'}</Text>

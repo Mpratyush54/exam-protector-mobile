@@ -314,3 +314,51 @@ test('when live video falls back, the same loop captures snapshots again', async
   assert.equal(captures, 1);
   service.stop();
 });
+
+test('published and liveSince follow the back camera track; a check waits for them', async () => {
+  const t = setup();
+  t.queue.push(clock => reply(200, grant(clock)));
+  t.media.ensure({apiBase: 'https://exams.example', credential});
+  await flush();
+  await t.clock.advance(M.CAMERA_HANDOFF_MS);
+  assert.equal(t.media.status.published, false);
+  assert.equal(t.media.status.liveSince, 0);
+  t.emit({type: 'state', state: 'connecting'});
+  t.emit({type: 'trackPublished', name: 'phone-back', sid: 'TR_1'});
+  assert.equal(t.media.status.published, true);
+  assert.equal(t.media.status.liveSince, 0, 'not connected yet');
+  t.emit({type: 'state', state: 'connected'});
+  const since = t.media.status.liveSince;
+  assert.equal(since, t.clock.t);
+  await t.clock.advance(1000);
+  t.emit({type: 'state', state: 'connected'});
+  assert.equal(t.media.status.liveSince, since, 'a repeated connected keeps the first time');
+  t.emit({type: 'trackUnpublished', reason: 'CAMERA_STALLED', camera: 'phone-back'});
+  assert.equal(t.media.status.published, false);
+  t.emit({type: 'state', state: 'reconnecting'});
+  assert.equal(t.media.status.liveSince, 0);
+  t.emit({type: 'trackPublished', name: 'phone-back'});
+  t.emit({type: 'state', state: 'connected'});
+  assert.equal(t.media.status.published, true);
+  assert.equal(t.media.status.liveSince, t.clock.t);
+});
+
+test('retryNow() skips the back-off after a refusal, but never a consent refusal', async () => {
+  const t = setup();
+  t.queue.push(reply(503, {error: 'not configured'}));
+  t.media.ensure({apiBase: 'https://exams.example', credential, eager: true});
+  await flush();
+  assert.equal(t.media.status.mode, 'fallback');
+  assert.equal(t.media.status.reason, 'not_configured');
+  assert.equal(t.media.ensure({apiBase: 'https://exams.example', credential, eager: true}), false, 'backing off');
+  assert.equal(t.media.retryNow(), true);
+  t.queue.push(reply(503, {error: 'not configured'}));
+  assert.equal(t.media.ensure({apiBase: 'https://exams.example', credential, eager: true}), true, 'retried at once');
+  await flush();
+  t.queue.push(reply(403, {code: 'CONSENT_REQUIRED', error: 'consent'}));
+  t.media.retryNow();
+  t.media.ensure({apiBase: 'https://exams.example', credential, eager: true});
+  await flush();
+  assert.equal(t.media.status.reason, 'consent_required');
+  assert.equal(t.media.retryNow(), false);
+});
