@@ -38,4 +38,20 @@ yarn-error.*
 
 # generated native folders
 /ios
-/android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/.kotlin/
+android/build/
+android/local.properties
+android/app/debug.keystore
+artifacts/
+
+# Archived Expo native project and IDE settings (kept locally, not tracked)
+android.expo.backup/
+.idea/
+
+# Locally built APKs and build logs (not committed)
+build-out/

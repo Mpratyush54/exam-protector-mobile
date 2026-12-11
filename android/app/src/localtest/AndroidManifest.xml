@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- localtest build only: plain http to this device's loopback (adb reverse to a local test
+     server). Every other host stays https-only. Release and preview keep cleartext off. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:networkSecurityConfig="@xml/localtest_network"
+        tools:ignore="UnusedAttribute"/>
+</manifest>
