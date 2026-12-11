@@ -4,10 +4,16 @@
 //   GET  {origin}/api/v1/sessions/{id}/checks            every POLL_MS
 // and the student runs the phone steps through
 //   POST {origin}/api/v1/sessions/{id}/checks/{step}/start
-//   POST {origin}/api/v1/sessions/{id}/checks/{step}/complete  {ended_at, still_base64?}
+//   POST {origin}/api/v1/sessions/{id}/checks/{step}/complete  {ended_at, still_base64?, notes?}
+//   POST {origin}/api/v1/sessions/{id}/checks/{step}/cancel    {}  (the student left the step)
 // with the phone credential (Authorization: Bearer <refresh_token> + x-device-credential-id).
 // The server owns every state and verdict; the phone only shows them. A 404 on
 // the list means an older server without checks: the section is hidden.
+// Cancel: a step this phone started and did not finish (Cancel, Back, the app
+// left, the check screen closed) is cancelled on the server, so the next Start
+// opens a fresh evidence window instead of reusing the abandoned one with its
+// dead time. An older server without the route answers 404: the phone then
+// keeps today's behaviour (the window stays open until the next start/complete).
 //
 // No React Native imports: fetch and timers are injected so the state machine
 // is unit-tested in Node.
@@ -67,17 +73,64 @@ export function checkGuidance(name, step) {
   return {instruction: server || own.instruction, detail: own.detail};
 }
 
-/** Live video is up and the camera is delivering frames. */
+/**
+ * After live video connects (the back camera track is published before the
+ * native engine reports 'connected'), wait this long before a video check may
+ * start, so the server, the LiveKit webhook and the worker see the track and
+ * the first seconds of the evidence window are not empty.
+ */
+export const VIDEO_SETTLE_MS = 2500;
+/** After this long on a video check without live video, offer the next step (ask the invigilator, try again). */
+export const VIDEO_HELP_AFTER_MS = 20000;
+
+/** Live video is up, the back camera track is published and delivering frames. */
 export function liveVideoReady(media) {
-  return media?.mode === 'live' && media.state === 'connected' && !media.stalled;
+  return media?.mode === 'live' && media.state === 'connected' && !media.stalled && media.published !== false;
+}
+
+/** Live video is ready and has been connected long enough for the server to see the track (VIDEO_SETTLE_MS). */
+export function liveVideoSettled(media, now = Date.now()) {
+  if (!liveVideoReady(media)) return false;
+  const since = Number(media.liveSince);
+  return !Number.isFinite(since) || since <= 0 || now - since >= VIDEO_SETTLE_MS;
+}
+
+const NOT_CONFIGURED = 'Live video is not set up on the exam server, so this check cannot run from the phone.';
+const NETWORK_VIDEO = 'Live video could not reach the exam server. Check the phone’s internet connection (Wi-Fi or mobile data).';
+const CAMERA_FAILED = 'The phone camera could not start. Close any other app that uses the camera.';
+
+/**
+ * Why live video is not ready, in plain words: {kind, message, retrying}.
+ * kind: '' (ready) | 'settling' | 'starting' | 'stalled' | 'not_configured' |
+ * 'not_allowed' | 'permission' | 'camera' | 'network' | 'consent' | 'left_app' | 'server'.
+ * retrying: the app keeps trying on its own (with a back-off).
+ */
+export function liveVideoIssue(media, now = Date.now()) {
+  if (liveVideoSettled(media, now)) return {kind: '', message: '', retrying: false};
+  if (liveVideoReady(media)) return {kind: 'settling', message: 'Live video is on. Getting the check ready…', retrying: true};
+  const mode = media?.mode || 'off';
+  if (mode === 'live' && media.stalled) return {kind: 'stalled', message: 'The camera stopped sending video. Restarting it…', retrying: true};
+  if (mode === 'live' && media.state === 'reconnecting') return {kind: 'network', message: 'Live video is reconnecting…', retrying: true};
+  if (mode === 'live') return {kind: 'starting', message: 'Connecting live video…', retrying: true};
+  if (mode === 'requesting') return {kind: 'starting', message: 'Asking the exam server for live video…', retrying: true};
+  if (mode !== 'fallback') return {kind: 'starting', message: 'Starting live video…', retrying: true};
+  const reason = String(media.reason || '');
+  if (reason === 'not_configured') return {kind: 'not_configured', message: NOT_CONFIGURED, retrying: true};
+  if (reason === 'not_allowed') return {kind: 'not_allowed', message: 'The exam server is not accepting live video from this phone right now. Your exam may not use the phone camera, or it is not open yet.', retrying: true};
+  if (reason === 'consent_required' || reason === 'guardian_consent_required') return {kind: 'consent', message: 'Live video needs your agreement to share this phone’s camera first.', retrying: false};
+  if (reason === 'NO_CAMERA_PERMISSION') return {kind: 'permission', message: 'Camera access is off for Phone Proctor. Allow the camera in Android Settings > Apps > Phone Proctor > Permissions.', retrying: true};
+  if (reason === 'BACKGROUND' || reason === 'MULTI_WINDOW') return {kind: 'left_app', message: 'Live video stopped because the app was not on screen. Keep Phone Proctor open full screen.', retrying: true};
+  if (['CAMERA_UNAVAILABLE', 'CAMERA_STALLED', 'start_failed', 'native_error'].includes(reason)) return {kind: 'camera', message: CAMERA_FAILED, retrying: true};
+  if (reason === 'network' || reason === 'disconnected' || reason === 'CONNECT_FAILED' || reason === 'PUBLISH_FAILED' || /^http_5\d\d$/.test(reason)) return {kind: 'network', message: NETWORK_VIDEO, retrying: true};
+  return {kind: 'server', message: `The exam server could not start live video (${reason || 'unknown'}).`, retrying: true};
 }
 
 /** Why Start is unavailable for this step right now ('' when it may start). */
-export function startBlocker(name, media) {
-  if (!VIDEO_STEPS.includes(name) || liveVideoReady(media)) return '';
-  if (media?.mode === 'live' && media.stalled) return 'The camera stopped sending video. Waiting for it to recover…';
-  if (media?.mode === 'requesting' || media?.mode === 'live') return 'Starting live video… This check starts once live video is on.';
-  return 'This check needs live video, which is not connected. Retrying… If it does not connect, tell your invigilator.';
+export function startBlocker(name, media, now = Date.now()) {
+  if (!VIDEO_STEPS.includes(name)) return '';
+  const issue = liveVideoIssue(media, now);
+  if (!issue.kind) return '';
+  return issue.retrying ? `${issue.message} This check starts once live video is on. Retrying…` : issue.message;
 }
 
 /**
@@ -167,6 +220,8 @@ export class PrecheckSession {
     this.timer = null;
     this.attempts = {};
     this.pollSeq = 0;
+    // The step this phone started and has not finished: {name, apiBase, credential}.
+    this.open = null;
   }
 
   _set(patch) {
@@ -174,20 +229,19 @@ export class PrecheckSession {
     this.onChange?.(this.status);
   }
 
-  _headers() {
-    const c = this.credential;
+  _headers(c = this.credential) {
     return {'content-type': 'application/json', 'authorization': `Bearer ${c.refresh_token}`, 'x-device-credential-id': c.device_credential_id};
   }
 
-  _url(path = '') {
-    return `${this.apiBase}/api/v1/sessions/${encodeURIComponent(this.credential.session_id)}/checks${path}`;
+  _url(path = '', apiBase = this.apiBase, credential = this.credential) {
+    return `${apiBase}/api/v1/sessions/${encodeURIComponent(credential.session_id)}/checks${path}`;
   }
 
-  async _send(url, init = {}) {
+  async _send(url, init = {}, credential = this.credential) {
     const controller = this.Abort ? new this.Abort() : null;
     const timer = this.set(() => controller?.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await this.fetch(url, {...init, headers: this._headers(), signal: controller?.signal});
+      const response = await this.fetch(url, {...init, headers: this._headers(credential), signal: controller?.signal});
       const body = await response.json().catch(() => ({}));
       return {status: response.status, ok: response.ok, body};
     } finally { this.clear(timer); }
@@ -215,12 +269,19 @@ export class PrecheckSession {
     this.timer = this.set(() => this._poll(generation), 0);
   }
 
-  /** Stop polling and forget the pairing (unpaired, exam started or ended). */
+  /**
+   * Stop polling and forget the pairing (unpaired, exam started or ended). A
+   * step this phone left open is cancelled on the server first (best effort,
+   * with the credential it was started with); the returned promise settles
+   * once that request is done, so the caller can unpair after it.
+   */
   stop() {
+    const leaving = this.abandon();
     this.generation++;
     if (this.timer !== null) this.clear(this.timer);
     this.timer = null;
     if (this.status !== CHECKS_IDLE) { this.status = CHECKS_IDLE; this.onChange?.(this.status); }
+    return leaving;
   }
 
   /** Poll now (after a start/complete, or a 409). */
@@ -279,10 +340,14 @@ export class PrecheckSession {
       return {ok: false, message: NETWORK};
     }
     if (result.ok) {
+      if (path === 'start' && PHONE_STEPS.includes(name)) this.open = {name, apiBase: this.apiBase, credential: this.credential};
+      else if (this.open?.name === name) this.open = null;
       if (typeof result.body?.state === 'string') this._local(name, result.body.state);
       this.refresh();
       return {ok: true, state: result.body?.state, startedAt: result.body?.started_at};
     }
+    // The step changed on the server (a decision, a staff redo): this phone no longer holds its window.
+    if (path === 'complete' && result.status === 409 && this.open?.name === name) this.open = null;
     // Consent (#123): the checks capture the phone cameras, so they need the live-video consent.
     const code = result.body && typeof result.body === 'object' ? result.body.code : '';
     if ((result.status === 403 && code === 'CONSENT_REQUIRED') || (result.status === 409 && code === 'GUARDIAN_CONSENT_REQUIRED')) {
@@ -295,18 +360,58 @@ export class PrecheckSession {
     if (result.status === 409) { await this.refresh(); return {ok: false, conflict: true, message: errorText(result.body, CONFLICT)}; }
     if (result.status === 413) return {ok: false, message: 'The photo was too large for the server. Try again.'};
     if (result.status === 404) { await this.refresh(); return {ok: false, message: 'The exam server does not offer this check. Ask your invigilator.'}; }
-    if (result.status === 401 || result.status === 403) return {ok: false, message: 'This phone is no longer paired. Ask your invigilator for a new code.'};
+    if (result.status === 403 && code === 'WRONG_DEVICE') return {ok: false, message: errorText(result.body, 'This check is done on another device.') + ' It cannot be done on this phone.'};
+    if (result.status === 401) return {ok: false, message: 'This phone is no longer paired. Ask your invigilator for a new code.'};
+    if (result.status === 403) return {ok: false, message: errorText(result.body, 'The exam server refused this check from this phone. Ask your invigilator.')};
     if (result.status === 429) return {ok: false, message: 'Too many requests. Wait a moment, then try again.'};
     return {ok: false, message: errorText(result.body, 'The exam server could not record this check. Try again.')};
   }
 
-  /** Tell the server the student began this step (it records the evidence window start). */
-  start(name) {
-    if (!PHONE_STEPS.includes(name)) return Promise.resolve({ok: false, message: 'Unknown check.'});
+  /**
+   * Tell the server the student began this step (it records the evidence window
+   * start). A step still in progress from an earlier, abandoned try (the app was
+   * closed, an older build) is cancelled first, so the new try gets a fresh
+   * window rather than the old one with its dead time.
+   */
+  async start(name) {
+    if (!PHONE_STEPS.includes(name)) return {ok: false, message: 'Unknown check.'};
     const notices = {...this.status.notices};
     delete notices[name];
     this._set({notices});
+    if (this.step(name)?.state === 'in_progress' || this.open?.name === name) await this.cancel(name);
     return this._action(name, 'start');
+  }
+
+  /**
+   * The student left this step without finishing it (Cancel, Back, the app was
+   * left, the screen closed): the server closes the window and sends the step
+   * back to pending with the same attempt. Idempotent on the server. Resolves
+   * {ok, state?, unsupported?}: unsupported (404, an older server) means the
+   * window stays open there, as before the route existed. Never throws.
+   */
+  async cancel(name, context = null) {
+    const target = context || (this.credential ? {apiBase: this.apiBase, credential: this.credential} : null);
+    if (this.open?.name === name && (!context || this.open.credential === context.credential)) this.open = null;
+    if (!PHONE_STEPS.includes(name) || !target?.credential || !target.apiBase) return {ok: false};
+    let result;
+    try {
+      result = await this._send(this._url(`/${encodeURIComponent(name)}/cancel`, target.apiBase, target.credential), {method: 'POST', body: '{}'}, target.credential);
+    } catch (_) { return {ok: false, message: NETWORK}; }
+    if (result.status === 404) return {ok: true, unsupported: true};
+    if (!result.ok) return {ok: false, status: result.status};
+    // Only while the same pairing is current: a cancel sent on the way out must not touch a new one.
+    if (target.credential === this.credential && typeof result.body?.state === 'string') {
+      this._local(name, result.body.state);
+      this.refresh();
+    }
+    return {ok: true, state: result.body?.state};
+  }
+
+  /** Cancel the step this phone left open, if any (see cancel). Resolves when done; never throws. */
+  abandon() {
+    const open = this.open;
+    if (!open) return Promise.resolve({ok: true, none: true});
+    return this.cancel(open.name, {apiBase: open.apiBase, credential: open.credential});
   }
 
   /**
